@@ -54,8 +54,8 @@ Two prerequisites before the first run: a DSH runtime (see
 `Config::base_url`).
 
 A bring-your-own runtime is operator-installed: the npm-published CLI requires
-**Node.js `>= 24.9.0`** (its own declaration, `apps/cli/package.json`), while
-the platform wheel carries its own Node. The crate installs nothing — below
+**Node.js `^24.22.3 || >=26.13.1`** (its own declaration, `apps/cli/package.json`),
+while the platform wheel carries its own Node. The crate installs nothing — below
 the floor the CLI reports its own engine failure, not a crate error.
 
 ### Verified runtime versions
@@ -67,6 +67,7 @@ and a reading of the **upstream SDK-facing surface** at the release tag.
 
 | Runtime (`@deepseek-ai/dsh`) | Status | Verified by |
 |---|---|---|
+| `0.2.3-alpha.4` | verified | CI keyless handshake; wire and launch contract re-verified at `dsh-v0.2.3-alpha.4` |
 | `0.2.2-rc.1` | verified | CI keyless handshake; wire and launch contract re-verified at `dsh-v0.2.2-rc.1` |
 | `0.2.1-rc.5` | verified | keyless handshake; SDK-surface diff at `dsh-v0.2.1-rc.5` |
 | `0.2.1-rc.4` | verified | keyless handshake; SDK-surface diff at `dsh-v0.2.1-rc.4` |

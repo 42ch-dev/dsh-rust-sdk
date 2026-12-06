@@ -49,7 +49,7 @@ crate 处于预发布线时，裸的 `cargo add deepseek-harness-sdk` 可能不�
 [运行时获取](#运行时获取)）与模型凭据（环境变量 `DEEPSEEK_API_KEY`，或
 `Config::api_key` / `Config::base_url`）。
 
-自带运行时由操作者自行安装：npm 发布的 CLI 要求 **Node.js `>= 24.9.0`**
+自带运行时由操作者自行安装：npm 发布的 CLI 要求 **Node.js `^24.22.3 || >=26.13.1`**
 （其自身声明，`apps/cli/package.json`），平台 wheel 则自带 Node。crate 本身
 不安装任何东西——低于该下界时由 CLI 报告它自己的引擎错误，而非 crate 错误。
 
@@ -61,6 +61,7 @@ crate 处于预发布线时，裸的 `cargo add deepseek-harness-sdk` 可能不�
 
 | 运行时（`@deepseek-ai/dsh`） | 状态 | 验证方式 |
 |---|---|---|
+| `0.2.3-alpha.4` | 已验证 | CI 无密钥握手；在 `dsh-v0.2.3-alpha.4` 重新核对线上协议与启动契约 |
 | `0.2.2-rc.1` | 已验证 | CI 无密钥握手；在 `dsh-v0.2.2-rc.1` 重新核对线上协议与启动契约 |
 | `0.2.1-rc.5` | 已验证 | 无密钥握手；`dsh-v0.2.1-rc.5` 的 SDK 表面差异审计 |
 | `0.2.1-rc.4` | 已验证 | 无密钥握手；`dsh-v0.2.1-rc.4` 的 SDK 表面差异审计 |
