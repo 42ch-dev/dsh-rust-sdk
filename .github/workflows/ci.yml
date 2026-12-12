@@ -59,7 +59,7 @@ jobs:
   # gate is a PM decision, not a workflow change).
   #
   # Pin rationale: the SDK launch/wire contract was re-verified at
-  # deepseek-harness `dsh-v0.2.3-alpha.4` (`da0d984253`, 2026-12-05) by
+  # deepseek-harness `dsh-v0.3.0-rc.1` (`bb6cdc3826`, 2026-12-12) by
   # re-running the `.mstar/specs/` re-verification inventories.
   # The delta is additive only: upstream declares the same eight request
   # methods while this crate still sends six, and six server-to-client
@@ -94,11 +94,11 @@ jobs:
           path: ~/.npm
           # keyed on the exact pin: the tarball for that version is immutable,
           # so a hit is the full npm cache the pinned global install needs
-          key: ${{ runner.os }}-npm-dsh-cli-0.2.3-alpha.4
+          key: ${{ runner.os }}-npm-dsh-cli-0.3.0-rc.1
 
       - name: Install pinned dsh runtime
         # exact pin (never a dist-tag); rationale in the job comment above
-        run: npm install -g @deepseek-ai/dsh@0.2.3-alpha.4
+        run: npm install -g @deepseek-ai/dsh@0.3.0-rc.1
 
       - name: Resolve runtime binary
         # Fail loudly when the pinned runtime cannot be resolved: an empty
@@ -114,7 +114,7 @@ jobs:
           NPM_GLOBAL_BIN="$(npm prefix -g)/bin"
           DSH_RUNTIME_BIN="$(command -v dsh)"
           if [ -z "$DSH_RUNTIME_BIN" ]; then
-            echo "::error::dsh not found on PATH after npm install -g @deepseek-ai/dsh@0.2.3-alpha.4"
+            echo "::error::dsh not found on PATH after npm install -g @deepseek-ai/dsh@0.3.0-rc.1"
             exit 1
           fi
           case "$DSH_RUNTIME_BIN" in
