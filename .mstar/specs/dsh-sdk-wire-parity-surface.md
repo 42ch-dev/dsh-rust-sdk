@@ -20,6 +20,8 @@ This spec is cross-iteration authority. It states the target surface, not a stop
 
 **Amended 2026-12-12 (re-verified at `dsh-v0.3.0-rc.1` = `bb6cdc3826`, 2026-12-12).** `packages/sdk/protocol/src/**` and `packages/sdk/client/src/**` are byte-identical to `dsh-v0.2.3-alpha.4`, so the request and notification sets, their params, and the error mapping are unchanged; the crate sends the same six methods and models the same four notifications. The server-side changes are containment only (`working-directory` lookup per call, preset composition under the new `sdk-preset` profile), and the `sdk` profile still mounts both `working-directory` and `working-directory-context`, so `session/working-directory/get|set` keep answering. No crate obligation changes.
 
+**Amended 2026-12-14 (re-verified at `dsh-v0.3.0-rc.2` = `3c8592f541`, 2026-12-14).** `packages/sdk/{protocol,client,server}/src/**`, `python/sdk`, and `apps/cli/src/**` are byte-identical to `dsh-v0.3.0-rc.1`, so the request and notification sets, their params, and the error mapping are unchanged; the crate sends the same six methods and models the same four notifications. No crate obligation changes.
+
 The crate MUST keep unknown-tolerant parsing: an unrecognized content-block `type` (or a known tag with a malformed body) MUST fall through to `ContentBlock::Unknown(Value)` rather than fail the parse (`src/protocol.rs:63-73`; the reference clients are untyped here).
 
 ---
