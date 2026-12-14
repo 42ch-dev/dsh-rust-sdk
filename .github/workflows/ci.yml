@@ -61,9 +61,9 @@ jobs:
   # Pin rationale: the SDK launch/wire contract was re-verified at
   # deepseek-harness `dsh-v0.3.0-rc.2` (`3c8592f541`, 2026-12-14) by
   # re-running the `.mstar/specs/` re-verification inventories.
-  # The SDK-facing delta since `0.3.0-rc.2` is zero source diff:
+  # The SDK-facing delta since `0.3.0-rc.1` (`bb6cdc3826`) is zero source diff:
   # `packages/sdk/{protocol,client,server}/src`, `python/sdk`, and
-  # `apps/cli/src` are byte-identical. Upstream declares the same eight
+  # `apps/cli/src` are byte-identical to `dsh-v0.3.0-rc.1`. Upstream declares the same eight
   # request methods while this crate still sends six, and six server-to-client
   # notifications while this crate still models four. `session/query` and
   # `session/wait` stay deliberately unwrapped (wire spec §7.7, §8), so the
