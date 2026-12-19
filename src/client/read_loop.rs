@@ -2,6 +2,7 @@
 
 use std::io;
 use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -68,17 +69,6 @@ pub(super) async fn read_loop(
             }
         }
     }
-    // Best-effort: poll the child once so EOF-path diagnostics carry the
-    // exit code (plan contract: EOF resolves pending with exit code +
-    // stderr tail). The child lock may be held by the close ladder or the
-    // child may already have been waited on — skip silently either way.
-    if let Some(child) = ctx.child.upgrade() {
-        if let Ok(mut guard) = child.try_lock() {
-            if let Ok(Some(status)) = guard.try_wait() {
-                lock(&ctx.state).exit_code = status.code();
-            }
-        }
-    }
     // Give the stderr task a bounded moment to drain its pipe so the
     // EOF-path error embeds the complete captured tail. When the process
     // died (the common EOF case) the pipe closes immediately; the bound
@@ -86,6 +76,13 @@ pub(super) async fn read_loop(
     tokio::time::timeout(TASK_JOIN_GRACE, ctx.stderr_done.notified())
         .await
         .ok();
+    // Poll the child for a bounded moment so EOF-path diagnostics carry the
+    // exit code (plan contract: EOF resolves pending with exit code + stderr
+    // tail). A single `try_wait` raced the process teardown and the request's
+    // child-lock check on Windows; retrying without holding the lock closes
+    // that gap. The bound only guards a runtime that closed stdout but has
+    // not exited (or a close ladder currently holding the child lock).
+    record_exit_after_eof(&ctx.child, &ctx.state).await;
     // Mark closed and drain in one state-lock critical section
     // (`fail_all_pending` sets the flag itself): a request that observed
     // not-closed and registered is covered by this drain, and one that
@@ -105,6 +102,40 @@ pub(super) async fn read_loop(
     // `fail_all_pending`: the only lock held there has been released, and
     // `notifications` is never acquired under the state or pending lock.)
     *lock(&ctx.notifications) = None;
+}
+
+/// Record the child's exit code for the EOF-path diagnostics, retrying without
+/// holding the child lock across a wait.
+///
+/// The stdout EOF can arrive before the OS has fully reaped the process, and
+/// the request path briefly holds the same child lock while polling for death.
+/// A single non-blocking attempt therefore intermittently loses the exit code.
+/// This bounded poll keeps the EOF path responsive while making the diagnostic
+/// reliable; the close ladder records the same state when it owns the reaping.
+async fn record_exit_after_eof(
+    child: &Weak<tokio::sync::Mutex<Child>>,
+    state: &Arc<Mutex<SharedState>>,
+) {
+    const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+    let deadline = Instant::now() + TASK_JOIN_GRACE;
+    loop {
+        if lock(state).exit_code.is_some() {
+            return;
+        }
+        if let Some(child) = child.upgrade() {
+            if let Ok(mut guard) = child.try_lock() {
+                if let Ok(Some(status)) = guard.try_wait() {
+                    lock(state).exit_code = status.code();
+                    return;
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// Dispatch one parsed frame: response / client-directed request /

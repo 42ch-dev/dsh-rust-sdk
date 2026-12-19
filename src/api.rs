@@ -74,6 +74,10 @@ impl DeepSeekHarness {
     /// request, including `session/prompt`; `None` (the default) waits
     /// indefinitely.
     ///
+    /// On Windows [`Config::dsh_bin`] must point at a directly executable
+    /// `.exe`: the npm CLI's `.cmd`/`.ps1` script shim is rejected with
+    /// [`Error::Config`] before spawn.
+    ///
     /// On `initialize` failure the close ladder is run before the error
     /// propagates, so the spawned child is never leaked (Python parity).
     pub async fn start(config: Config) -> Result<Self, Error> {

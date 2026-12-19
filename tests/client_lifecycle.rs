@@ -562,7 +562,7 @@ async fn close_ladder_level_one_cooperative_shutdown_and_exit() {
 }
 
 #[tokio::test]
-async fn close_ladder_escalates_to_sigterm_when_peer_ignores_shutdown_and_eof() {
+async fn close_ladder_escalates_to_forced_termination_when_peer_ignores_shutdown_and_eof() {
     let spec = LaunchSpec {
         program: PathBuf::from(sleep_forever_bin()),
         args: vec![],
@@ -572,8 +572,9 @@ async fn close_ladder_escalates_to_sigterm_when_peer_ignores_shutdown_and_eof() 
     let mut client = HarnessClient::spawn(spec, test_timeouts()).expect("spawn sleep-forever");
 
     // `shutdown` is never answered and stdin EOF is never read; the ladder
-    // must escalate to SIGTERM to reap the process. Every tier is short, so
-    // a successful close proves the escalation happened promptly.
+    // must escalate to the platform's termination tier (SIGTERM on Unix,
+    // TerminateProcess on Windows) to reap the process. Every tier is short,
+    // so a successful close proves the escalation happened promptly.
     let started = std::time::Instant::now();
     client
         .close()
@@ -731,9 +732,11 @@ async fn spawn_strips_forbidden_keys_from_inherited_parent_env() {
 async fn home_creation_failure_surfaces_as_io_before_spawn() {
     // Spec §3.2.5: a create_dir_all failure surfaces as Error::Io before
     // the child is spawned (no child leak). Point dsh_home at a path under
-    // a regular file so mkdir fails with NotADirectory — a kind only the
-    // home-creation step can produce (a spawn failure would be NotFound or
-    // PermissionDenied), pinning that the error precedes HarnessClient::spawn.
+    // a regular file so mkdir fails with NotADirectory on Unix or
+    // AlreadyExists on Windows — kinds the home-creation step produces, not
+    // the fake runtime's successful spawn (a spawn failure would be NotFound
+    // or PermissionDenied), pinning that the error precedes
+    // HarnessClient::spawn.
     let blocker = test_temp_root().join(format!("home-blocker-{}", Uuid::new_v4()));
     std::fs::write(&blocker, "").expect("create the blocker file");
     let config = Config {
@@ -746,8 +749,15 @@ async fn home_creation_failure_surfaces_as_io_before_spawn() {
         .await
         .expect_err("home creation under a regular file must fail");
     assert!(
-        matches!(&err, Error::Io(io) if io.kind() == std::io::ErrorKind::NotADirectory),
-        "expected Error::Io(NotADirectory) from create_dir_all before spawn, got: {err}"
+        matches!(
+            &err,
+            Error::Io(io)
+                if matches!(
+                    io.kind(),
+                    std::io::ErrorKind::NotADirectory | std::io::ErrorKind::AlreadyExists
+                )
+        ),
+        "expected a create_dir_all I/O error before spawn, got: {err}"
     );
 }
 

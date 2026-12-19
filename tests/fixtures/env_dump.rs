@@ -5,8 +5,8 @@
 //! spawned child actually inherited, so this fixture writes the requested
 //! environment keys to a file synchronously at startup and then sleeps —
 //! the test polls for the file, reads the dump, and closes the client
-//! through the normal ladder (which must escalate to SIGTERM, exactly like
-//! the `sleep-forever` fixture).
+//! through the normal ladder (which must escalate to the platform's
+//! termination step, exactly like the `sleep-forever` fixture).
 //!
 //! Usage: `env-dump <output-file> [key...]`
 //!

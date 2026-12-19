@@ -47,6 +47,10 @@ pub(crate) const FORBIDDEN_ENV_KEYS: [&str; 3] =
 #[derive(Debug, Clone)]
 pub struct LaunchSpec {
     /// Path to (or name of) the runtime executable.
+    ///
+    /// On Windows this must be directly executable (typically an `.exe`):
+    /// known script shims and Node.js scripts are rejected with
+    /// [`Error::Config`] before `CreateProcess`.
     pub program: PathBuf,
     /// Extra command-line arguments passed to the runtime.
     pub args: Vec<OsString>,
@@ -81,10 +85,11 @@ pub struct ClientTimeouts {
     /// Bound for the cooperative `shutdown` request during [`HarnessClient::close`].
     pub shutdown_timeout: Duration,
     /// How long to wait for the runtime to exit after stdin EOF before
-    /// escalating to SIGTERM.
+    /// escalating to SIGTERM on Unix or forced termination on Windows.
     pub eof_grace: Duration,
     /// How long to wait for the runtime to exit after SIGTERM before
-    /// escalating to SIGKILL.
+    /// escalating to SIGKILL. Unix only: Windows has no SIGTERM tier and
+    /// force-terminates after [`ClientTimeouts::eof_grace`].
     pub term_grace: Duration,
 }
 
@@ -150,7 +155,9 @@ impl HarnessClient {
     /// is running) and the returned client is unusable.
     ///
     /// The runtime's stderr is captured to a bounded 400-line tail (not
-    /// inherited) and embedded in transport/close diagnostics.
+    /// inherited) and embedded in transport/close diagnostics. On Windows the
+    /// child is started with `CREATE_NO_WINDOW`, so an embedding GUI app does
+    /// not receive a console window.
     pub fn spawn(spec: LaunchSpec, timeouts: ClientTimeouts) -> Result<Self, Error> {
         Self::spawn_with_broadcast_capacity(spec, timeouts, DEFAULT_BROADCAST_CAPACITY)
     }
@@ -168,6 +175,9 @@ impl HarnessClient {
         timeouts: ClientTimeouts,
         broadcast_capacity: usize,
     ) -> Result<Self, Error> {
+        // Low-level callers bypass `resolve_runtime`, so enforce the same
+        // Windows launch-target preflight at the spawn boundary.
+        crate::platform::validate_launch_program(&spec.program)?;
         let mut command = Command::new(&spec.program);
         command
             .args(&spec.args)
@@ -189,6 +199,11 @@ impl HarnessClient {
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
+        // A GUI/desktop host must not get a console flash from the runtime
+        // child. The runtime is a console-subsystem child; `CREATE_NO_WINDOW`
+        // suppresses its console window while its piped stdio stays available.
+        #[cfg(windows)]
+        command.creation_flags(crate::platform::RUNTIME_CREATION_FLAGS);
         // A spawn failure — including ENOENT for a configured-but-missing
         // program — is an I/O error (spec §7). `Error::RuntimeNotFound` is
         // reserved for "no runtime could be resolved" (spec §8), which

@@ -15,9 +15,11 @@ impl HarnessClient {
     /// The close ladder per [`super::ClientTimeouts`]: a cooperative
     /// `shutdown` request bounded by `shutdown_timeout` (diagnostic only on
     /// failure) → drop stdin (EOF) → wait `eof_grace` → SIGTERM → wait
-    /// `term_grace` → SIGKILL → wait. Pending requests are resolved with
-    /// [`Error::TransportClosed`] and the read loop is joined; failure paths
-    /// surface the exit status and captured stderr tail. Idempotent.
+    /// `term_grace` → SIGKILL → wait. On Windows there is no SIGTERM tier:
+    /// after `eof_grace` the child is force-terminated and waited for.
+    /// Pending requests are resolved with [`Error::TransportClosed`] and the
+    /// read loop is joined; failure paths surface the exit status and captured
+    /// stderr tail. Idempotent.
     ///
     /// Teardown is unconditional: even when a ladder tier fails, pending
     /// requests are resolved, the read/stderr tasks are joined (or aborted
@@ -116,7 +118,8 @@ impl HarnessClient {
         *lock(&self.notifications) = None;
     }
 
-    /// Run the exit-wait ladder: stdin-EOF grace, then SIGTERM, then SIGKILL.
+    /// Run the exit-wait ladder: stdin-EOF grace, then SIGTERM/SIGKILL on
+    /// Unix or forced termination on Windows.
     ///
     /// Every failure returns [`Error::TransportClosed`] naming the failing
     /// tier and the underlying I/O error, with the exit status (best-effort
