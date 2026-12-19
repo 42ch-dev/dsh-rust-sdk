@@ -136,7 +136,7 @@ under the `sdk` profile (or any profile you name via `Config::profile`).
 
 Three routes to a runtime:
 
-### Route A — the npm-published CLI (recommended)
+### Route A — the npm-published CLI (recommended on Unix)
 
 ```sh
 npm install -g @deepseek-ai/dsh
@@ -152,8 +152,10 @@ handshake on every pull request, and the exact version under test lives in
 
 The installed bin is a Node.js script, so **Node.js must be on `PATH`** for
 the SDK to launch it. The crate spawns the resolved program directly without
-a shell, and the npm bin is a Node.js script rather than a native executable
-— on Windows, prefer the self-contained wheel route (Route B).
+a shell. On Windows, npm installs `.cmd`/`.ps1` shims (plus an extensionless
+shell shim), not a directly executable image; the crate rejects those targets
+with `Error::Config`. Use Route B's self-contained `.exe` (or a
+build-from-source executable) on Windows.
 
 ### Route B — the platform wheel (self-contained, no Node.js)
 
@@ -203,6 +205,14 @@ absent, so resolution never produces an unlaunchable empty program.
 `DSH_RUNTIME_BIN` is **explicitly preserved** after the `runtime_bin` →
 `dsh_bin` rename: it is a supported product surface, not a compatibility
 shim for a removed field.
+
+On Windows the resolved program must be directly executable. The launcher
+rejects `.cmd`, `.bat`, `.ps1`, Node.js scripts, and extensionless non-PE
+shims with `Error::Config` before spawn, because it starts programs without a
+shell. Point `Config::dsh_bin` / `DSH_RUNTIME_BIN` at the platform runtime's
+`.exe` (the wheel route) instead. The runtime child is started with
+`CREATE_NO_WINDOW` on Windows, so a GUI or desktop host does not receive a
+console flash.
 
 The launch argv is exactly `--profile <profile>` (default `"sdk"`) followed
 by one `--patch <absolute path>` pair per configured `Config::patches` entry,
@@ -441,6 +451,10 @@ reaps the child — the child is also killed on drop, so a ladder failure
 cannot strand the process), and resolves all pending requests with
 `Error::TransportClosed`.
 
+On Windows there is no SIGTERM tier: after stdin EOF and `eof_grace`, the
+child is force-terminated and waited for. The cooperative `shutdown` request
+and the EOF grace still run first; `term_grace` applies only on Unix.
+
 ### Notifications
 
 Upstream declares six server-to-client notifications; this crate models four
@@ -539,12 +553,15 @@ Each row names what it was and what replaces it:
 ## Testing
 
 - `cargo test` — wire-protocol, lifecycle, and `Session::run` semantics
-  suites against a scripted fake runtime (no real runtime needed).
+  suites against a scripted fake runtime (no real runtime needed). CI runs
+  these build, clippy, and test gates on Ubuntu, Windows, and macOS.
 - `tests/real_runtime.rs` — a keyless handshake tier (start → `initialize` →
-  close against a real `dsh`, no API key) that runs when a `dsh` binary is
-  available, plus a live-turn tier gated on `DEEPSEEK_API_KEY`; otherwise it
-  prints an explicit skip notice and passes, so `cargo test` is green with no
-  runtime and no credentials present.
+  close against a real `dsh`, no API key) that runs when a directly
+  executable `dsh` runtime (`dsh` on Unix, `dsh.exe` on Windows) is available,
+  plus a live-turn tier gated on `DEEPSEEK_API_KEY`; otherwise it prints an
+  explicit skip notice and passes, so `cargo test` is green with no runtime
+  and no credentials present. npm's `.cmd`/`.ps1` shims are skipped by the
+  resolver, not launched.
 
 ## Platform support & MSRV
 

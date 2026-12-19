@@ -56,15 +56,18 @@ use crate::error::Error;
 
 /// Acquisition hints embedded in [`Error::RuntimeNotFound`] when no runtime
 /// binary is configured anywhere. Names the bring-your-own route, the
-/// npm-published `dsh` CLI route (recommended), and the build-from-source
-/// route; must never advertise a not-yet-published Rust companion crate or a
-/// Python wheel as a v0.1 install path.
+/// npm-published `dsh` CLI route (recommended on Unix; Windows requires a
+/// directly executable `.exe`), and the build-from-source route; must never
+/// advertise a not-yet-published Rust companion crate or a Python wheel as a
+/// v0.1 install path.
 const RUNTIME_NOT_FOUND_HINT: &str = "no DeepSeek Harness runtime binary is configured. \
 Bring your own: set DSH_RUNTIME_BIN (or Config::dsh_bin) to a runtime binary you already \
-have, install the recommended npm-published dsh CLI (@deepseek-ai/dsh) with \
+have; on Unix, install the npm-published dsh CLI (@deepseek-ai/dsh) with \
 `npm install -g @deepseek-ai/dsh` and point DSH_RUNTIME_BIN at it (the bin is a Node.js \
-script, so Node.js must be on PATH), or build the official runtime from the \
-deepseek-harness repository (https://github.com/deepseek-ai/deepseek-harness) with \
+script, so Node.js must be on PATH); on Windows npm provides a .cmd/.ps1 shim, which this \
+SDK cannot launch directly — use a directly executable runtime .exe instead; or build the \
+official runtime from the deepseek-harness repository \
+(https://github.com/deepseek-ai/deepseek-harness) with \
 `scripts/build-exe-for-python-sdk.ts` and point DSH_RUNTIME_BIN at the built executable";
 
 /// High-level launch configuration, mirroring Python
@@ -102,6 +105,10 @@ pub struct Config {
     pub runtime_cwd: Option<PathBuf>,
     /// Path to (or name of) a runtime binary the caller already has
     /// (Python `dsh_bin`, `python/sdk/src/deepseek_harness/api.py:29`).
+    ///
+    /// On Windows this must be a directly executable `.exe`: npm's
+    /// `.cmd`/`.ps1` shims and Node.js scripts are rejected with
+    /// [`Error::Config`] before spawn.
     pub dsh_bin: Option<String>,
     /// The DSH profile to boot (`--profile <name>`); defaults to `"sdk"`
     /// (Python `python/sdk/src/deepseek_harness/api.py:30`). An empty value
@@ -245,6 +252,11 @@ pub struct RuntimeLaunch {
 /// An empty `dsh_bin` and an empty `DSH_RUNTIME_BIN` both count as absent
 /// (Python truthiness), so resolution never produces an unlaunchable empty
 /// program.
+///
+/// On Windows the program must be directly executable: the launcher rejects
+/// `.cmd`/`.bat`/`.ps1`, Node.js scripts, and extensionless non-PE shims with
+/// [`Error::Config`] before spawn. Point [`Config::dsh_bin`] (or
+/// `DSH_RUNTIME_BIN`) at the platform runtime's `.exe` instead.
 pub fn resolve_runtime(config: &Config) -> Result<RuntimeLaunch, Error> {
     resolve_runtime_with(config, env_var_non_empty)
 }
@@ -275,6 +287,10 @@ fn resolve_runtime_with(
     } else {
         return Err(Error::RuntimeNotFound(RUNTIME_NOT_FOUND_HINT.to_string()));
     };
+    // On Windows, reject npm's script shims (`.cmd`/`.ps1` and the
+    // extensionless shell shim) before they become an opaque CreateProcess
+    // error. Non-Windows platforms are a no-op.
+    crate::platform::validate_launch_program(&program)?;
     // The launch grammar is `dsh --profile <name> [--patch <path>]...`
     // (upstream `apps/cli/src/args.ts:137-140`); remaining argv composition:
     let mut args = vec![OsString::from("--profile"), OsString::from(&config.profile)];
@@ -497,6 +513,18 @@ mod tests {
         env: &'a HashMap<&'static str, &'static str>,
     ) -> impl Fn(&str) -> Option<String> + 'a {
         move |name| env.get(name).map(|value| value.to_string())
+    }
+
+    /// An absolute test path under the host platform's root, matching what
+    /// `resolve_dsh_home` produces from a root-relative input. These tests
+    /// compare normalization results and never read or create the location.
+    fn platform_abs(path: &str) -> PathBuf {
+        std::path::absolute(path).expect("test path must absolutize")
+    }
+
+    /// The string form of [`platform_abs`] for comparing composed child envs.
+    fn platform_abs_string(path: &str) -> String {
+        platform_abs(path).to_string_lossy().into_owned()
     }
 
     /// A unique temp directory for patch-resolution tests (real files:
@@ -727,6 +755,32 @@ mod tests {
         ));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn resolve_rejects_windows_npm_shim_before_launch() {
+        let config = Config {
+            dsh_bin: Some(r"C:\Tools\dsh.cmd".into()),
+            ..Config::default()
+        };
+        let empty_env = HashMap::new();
+        let err = resolve_runtime_with(&config, lookup(&empty_env))
+            .expect_err("a Windows npm shim must be rejected before launch");
+        match err {
+            Error::Config(message) => {
+                assert!(message.contains("npm"), "message names npm: {message}");
+                assert!(
+                    message.contains(".exe"),
+                    "message names the .exe route: {message}"
+                );
+                assert!(
+                    message.contains("dsh.cmd"),
+                    "message names the rejected target: {message}"
+                );
+            }
+            other => panic!("expected Error::Config, got {other:?}"),
+        }
+    }
+
     #[test]
     fn resolve_dsh_bin_wins_over_env() {
         let env: HashMap<&'static str, &'static str> =
@@ -805,6 +859,10 @@ mod tests {
             "build route hint missing: {message}"
         );
         assert!(
+            message.contains("on Windows npm provides a .cmd/.ps1 shim"),
+            "Windows launcher caveat missing: {message}"
+        );
+        assert!(
             message.contains("https://github.com/deepseek-ai/deepseek-harness"),
             "GitHub URL missing: {message}"
         );
@@ -823,11 +881,15 @@ mod tests {
     #[test]
     fn compose_env_contains_dsh_home_and_never_forbidden_keys() {
         let env: HashMap<&'static str, &'static str> = HashMap::from([("DSH_HOME", "/home/sdk")]);
+        let expected_home = platform_abs_string("/home/sdk");
         let map: HashMap<_, _> = compose_env_with(&Config::default(), lookup(&env))
             .unwrap()
             .into_iter()
             .collect();
-        assert_eq!(map.get("DSH_HOME").map(String::as_str), Some("/home/sdk"));
+        assert_eq!(
+            map.get("DSH_HOME").map(String::as_str),
+            Some(expected_home.as_str())
+        );
         for forbidden in ["DSH_CORDIS_CONFIG", "DSH_SESSION_ROOT", "DSH_CWD"] {
             assert!(
                 !map.contains_key(forbidden),
@@ -893,6 +955,7 @@ mod tests {
         // normalized absolute.
         let env: HashMap<&'static str, &'static str> =
             HashMap::from([("DSH_HOME", "/inherited/home")]);
+        let expected_home = platform_abs_string("/caller/home");
         let config = Config {
             env: Some(HashMap::from([("DSH_HOME".into(), "/caller/home".into())])),
             ..Config::default()
@@ -903,7 +966,7 @@ mod tests {
             .collect();
         assert_eq!(
             map.get("DSH_HOME").map(String::as_str),
-            Some("/caller/home"),
+            Some(expected_home.as_str()),
             "the caller's Config::env DSH_HOME selects the home via resolution; \
              the child env carries the resolved value"
         );
@@ -916,6 +979,7 @@ mod tests {
         // env carries the resolved home — never the blank value.
         let env: HashMap<&'static str, &'static str> =
             HashMap::from([("DSH_HOME", "/inherited/home")]);
+        let expected_home = platform_abs_string("/inherited/home");
         for blank in ["", "   ", "\t"] {
             let config = Config {
                 env: Some(HashMap::from([("DSH_HOME".into(), blank.to_string())])),
@@ -927,7 +991,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 map.get("DSH_HOME").map(String::as_str),
-                Some("/inherited/home"),
+                Some(expected_home.as_str()),
                 "a blank caller DSH_HOME {blank:?} must fall through to the \
                  parent env in the composed child env"
             );
@@ -1008,13 +1072,14 @@ mod tests {
             env: Some(HashMap::from([("DSH_HOME".into(), "/caller/home".into())])),
             ..Config::default()
         };
+        let expected_home = platform_abs_string("/configured/home");
         let map: HashMap<_, _> = compose_env_with(&config, lookup(&empty_env))
             .unwrap()
             .into_iter()
             .collect();
         assert_eq!(
             map.get("DSH_HOME").map(String::as_str),
-            Some("/configured/home"),
+            Some(expected_home.as_str()),
             "explicit Config::dsh_home must win in the composed child env"
         );
     }
@@ -1116,7 +1181,7 @@ mod tests {
         let parent = HashMap::from([("DSH_HOME".to_string(), "/inherited/home".to_string())]);
         assert_eq!(
             config.resolve_dsh_home(&parent),
-            PathBuf::from("/configured/home")
+            platform_abs("/configured/home")
         );
     }
 
@@ -1128,7 +1193,7 @@ mod tests {
         let parent = HashMap::from([("DSH_HOME".to_string(), "/inherited/home".to_string())]);
         assert_eq!(
             config.resolve_dsh_home(&parent),
-            PathBuf::from("/inherited/home")
+            platform_abs("/inherited/home")
         );
     }
 
@@ -1154,7 +1219,7 @@ mod tests {
         let parent = HashMap::from([("DSH_HOME".to_string(), "/inherited/home".to_string())]);
         assert_eq!(
             config.resolve_dsh_home(&parent),
-            PathBuf::from("/inherited/home"),
+            platform_abs("/inherited/home"),
             "a blank Config::env DSH_HOME must fall through to the parent env"
         );
     }

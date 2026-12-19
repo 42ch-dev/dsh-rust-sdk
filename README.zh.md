@@ -126,7 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 三条获取途径：
 
-### 途径 A —— npm 发布的 CLI（推荐）
+### 途径 A —— npm 发布的 CLI（Unix 推荐）
 
 ```sh
 npm install -g @deepseek-ai/dsh
@@ -140,9 +140,10 @@ export DSH_RUNTIME_BIN="$(command -v dsh)"
 确切版本记录在 `.github/workflows/ci.yml`。
 
 安装的 bin 是 Node.js 脚本，因此 **Node.js 必须在 `PATH` 上**，SDK 才能
-启动它。crate 直接启动解析出的程序（不经 shell），而 npm bin 是 Node.js
-脚本而非原生可执行文件——在 Windows 上请优先使用自包含的 wheel 途径
-（途径 B）。
+启动它。crate 直接启动解析出的程序（不经 shell）。在 Windows 上，npm 安装的
+是 `.cmd`/`.ps1` 垫片（外加一个无扩展名的 shell 垫片），而不是可直接执行的
+映像；crate 会在启动前以 `Error::Config` 拒绝这些目标。Windows 上请使用
+途径 B 的自包含 `.exe`（或从源码构建的可执行文件）。
 
 ### 途径 B —— 平台 wheel（自包含，无需 Node.js）
 
@@ -186,6 +187,12 @@ x64、Linux arm64、macOS arm64、macOS x64、Windows x64**（Windows 使用
 永远不会产生无法启动的空程序。`DSH_RUNTIME_BIN` 在 `runtime_bin` →
 `dsh_bin` 改名后**被显式保留**：它是受支持的产品表面，不是已移除字段的
 兼容垫片。
+
+在 Windows 上，解析出的程序必须可直接执行。启动器会在 spawn 前以
+`Error::Config` 拒绝 `.cmd`、`.bat`、`.ps1`、Node.js 脚本以及无扩展名的
+非 PE 垫片，因为 crate 不经 shell 启动程序。请把 `Config::dsh_bin` /
+`DSH_RUNTIME_BIN` 指向平台运行时的 `.exe`（wheel 途径）。Windows 上的运行时
+子进程以 `CREATE_NO_WINDOW` 启动，因此 GUI 或桌面宿主不会收到控制台闪窗。
 
 启动 argv 恰为 `--profile <profile>`（默认 `"sdk"`），后接按调用方顺序
 排列的、每条 `Config::patches` 对应的 `--patch <绝对路径>` 对。patch 路径
@@ -391,6 +398,10 @@ SIGKILL → 等待。该阶梯幂等，是无条件清理（任何一层的失�
 ——子进程还会在 drop 时被杀，阶梯失败不会遗留游离进程），并会以
 `Error::TransportClosed` 解析所有挂起请求。
 
+在 Windows 上没有 SIGTERM 层：在 stdin EOF 与 `eof_grace` 之后，子进程会被
+强制终止并等待。协作式 `shutdown` 请求与 EOF 宽限仍会先执行；`term_grace`
+仅在 Unix 上适用。
+
 ### 通知
 
 线上有六种服务器到客户端的通知（上游声明）；本 crate 建模其中四种：
@@ -477,11 +488,14 @@ fork 不会新增树边。树通知经由一条容量上限为 4096、drop-oldes
 ## 测试
 
 - `cargo test` —— 针对脚本化 fake runtime 的线上协议、生命周期与
-  `Session::run` 语义测试套件（无需真实运行时）。
+  `Session::run` 语义测试套件（无需真实运行时）。CI 在 Ubuntu、Windows 与
+  macOS 上运行这些构建、clippy 与测试门禁。
 - `tests/real_runtime.rs` —— 一个**无密钥握手层**（针对真实 `dsh` 的
-  start → `initialize` → close，无需 API key），在可取得 `dsh` 二进制时
-  运行；外加一个由 `DEEPSEEK_API_KEY` 门控的在线回合层。否则打印显式跳过
-  说明并直接通过，因此没有运行时与凭据时 `cargo test` 也是绿的。
+  start → `initialize` → close，无需 API key），在可取得可直接执行的 `dsh`
+  运行时（Unix 为 `dsh`，Windows 为 `dsh.exe`）时运行；外加一个由
+  `DEEPSEEK_API_KEY` 门控的在线回合层。否则打印显式跳过说明并直接通过，
+  因此没有运行时与凭据时 `cargo test` 也是绿的。解析器会跳过 npm 的
+  `.cmd`/`.ps1` 垫片，而不会启动它们。
 
 ## 平台支持与 MSRV
 

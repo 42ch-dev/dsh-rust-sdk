@@ -55,8 +55,14 @@ pub fn write_package_version(path: &Path, version: &Version) -> Result<()> {
     if let Some(suffix) = suffix {
         value.decor_mut().set_suffix(suffix);
     }
-    fs::write(path, doc.to_string())
-        .with_context(|| format!("writing Cargo.toml at {}", path.display()))
+    let mut rendered = doc.to_string();
+    // toml_edit normalizes serialized line endings to LF. A Windows checkout
+    // with CRLF must survive a version bump unchanged, so restore the
+    // original file's line-ending style when it used CRLF.
+    if text.contains("\r\n") {
+        rendered = rendered.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    fs::write(path, rendered).with_context(|| format!("writing Cargo.toml at {}", path.display()))
 }
 
 /// Auto-bump per the release spec: a prerelease with a numeric tail bumps
@@ -176,6 +182,33 @@ mod tests {
     #[test]
     fn assert_greater_refuses_equal_versions() {
         assert!(assert_greater(&v("0.1.0-alpha.2"), &v("0.1.0-alpha.2")).is_err());
+    }
+
+    #[test]
+    fn write_package_version_preserves_crlf_line_endings() {
+        // A Windows checkout may carry CRLF even though the blob is LF;
+        // toml_edit serializes LF, so the writer must restore CRLF rather
+        // than rewriting the whole manifest's line endings.
+        let original = "[package]\r\nname = \"fixture\"\r\nversion = \"0.1.0\"\r\n";
+        let dir = tempdir().unwrap();
+        let manifest = dir.path().join("Cargo.toml");
+        fs::write(&manifest, original).unwrap();
+
+        let version = read_package_version(&manifest).unwrap();
+        write_package_version(&manifest, &version).unwrap();
+        assert_eq!(
+            fs::read_to_string(&manifest).unwrap(),
+            original,
+            "a CRLF manifest must round-trip byte-identically"
+        );
+
+        write_package_version(&manifest, &v("0.2.0")).unwrap();
+        let rewritten = fs::read_to_string(&manifest).unwrap();
+        assert_eq!(
+            rewritten,
+            original.replace("0.1.0", "0.2.0"),
+            "only the version may change in a CRLF manifest"
+        );
     }
 
     #[test]

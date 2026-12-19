@@ -19,8 +19,12 @@ env:
 
 jobs:
   rust:
-    name: rust (fmt, clippy, build, test)
-    runs-on: ubuntu-latest
+    name: rust (fmt, clippy, build, test) (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         # actions/checkout@v4.2.2
@@ -36,7 +40,7 @@ jobs:
         # Swatinem/rust-cache@v2.9.1
         uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
         with:
-          shared-key: dsh-rust-sdk
+          shared-key: dsh-rust-sdk-${{ matrix.os }}
           workspaces: .
 
       - name: Check formatting

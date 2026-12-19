@@ -58,6 +58,13 @@
 //! targets**: Linux x64, Linux arm64, macOS arm64, macOS x64, and Windows
 //! x64.
 //!
+//! On Windows, [`Config::dsh_bin`] must point at a directly executable
+//! `.exe`. The npm-published CLI installs `.cmd`/`.ps1` script shims, which
+//! this crate rejects with [`Error::Config`] before spawn because it never
+//! launches through a shell. The runtime child is started with
+//! `CREATE_NO_WINDOW`, and the close ladder force-terminates it after the EOF
+//! grace instead of sending SIGTERM (see [`HarnessClient::close`]).
+//!
 //! # Deliberate divergences
 //!
 //! The divergences below are deliberate and documented (wire spec §7); a
@@ -94,6 +101,7 @@
 pub mod api;
 pub mod client;
 pub mod error;
+mod platform;
 pub mod protocol;
 pub mod runtime;
 pub mod transport;

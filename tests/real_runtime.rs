@@ -18,7 +18,7 @@
 //! the compile-time `env!` macro — `env!` would break builds where the
 //! variables are unset.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use deepseek_harness_sdk::{Config, DeepSeekHarness, Input};
@@ -62,8 +62,28 @@ async fn probe_dsh_version(runtime_bin: &str) -> Option<String> {
     (!version.is_empty()).then_some(version)
 }
 
-/// Resolve the runtime binary: `DSH_RUNTIME_BIN` (non-empty and existing)
-/// first, then `dsh` on `PATH`. Returns `None` when neither exists, so the
+/// Whether `path` is a runtime this test can launch directly. On Windows that
+/// means a `.exe`: npm's `dsh.cmd`/`dsh.ps1`/extensionless shell shims are not
+/// launchable by the SDK (and are rejected by the launcher).
+#[cfg(windows)]
+fn directly_launchable(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+}
+
+/// On Unix a file with execute permission (or a Node script with its shebang)
+/// is directly launchable; the test's existence gate is the whole check.
+#[cfg(not(windows))]
+fn directly_launchable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Resolve the runtime binary: `DSH_RUNTIME_BIN` (non-empty and directly
+/// executable) first, then a directly executable `dsh` on `PATH` (`dsh` on
+/// Unix, `dsh.exe` on Windows). Returns `None` when neither exists, so the
 /// caller can skip cleanly instead of failing.
 fn resolve_runtime_bin() -> Option<String> {
     if let Some(bin) = std::env::var("DSH_RUNTIME_BIN")
@@ -72,15 +92,20 @@ fn resolve_runtime_bin() -> Option<String> {
     {
         // Same existence gate as the PATH branch below: a stale env var
         // pointing at a deleted binary skips cleanly instead of hard-failing
-        // at spawn (qc3 F-002).
+        // at spawn (qc3 F-002). On Windows an npm shim is also skipped, not
+        // handed to the launcher.
         let candidate = PathBuf::from(&bin);
-        return candidate.is_file().then_some(bin);
+        return directly_launchable(&candidate).then_some(bin);
     }
     let path = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    let names = ["dsh.exe"];
+    #[cfg(not(windows))]
+    let names = ["dsh"];
     for dir in std::env::split_paths(&path) {
-        for name in ["dsh", "dsh.exe"] {
+        for name in names {
             let candidate = dir.join(name);
-            if candidate.is_file() {
+            if directly_launchable(&candidate) {
                 return Some(candidate.to_string_lossy().into_owned());
             }
         }
@@ -113,8 +138,9 @@ fn temp_dsh_home() -> PathBuf {
 async fn real_runtime_handshake() {
     let Some(runtime_bin) = resolve_runtime_bin() else {
         eprintln!(
-            "skipping real-runtime handshake: no dsh binary found; set DSH_RUNTIME_BIN \
-             or put dsh on PATH (https://github.com/deepseek-ai/deepseek-harness) to run \
+            "skipping real-runtime handshake: no directly executable dsh runtime found; \
+             set DSH_RUNTIME_BIN or put dsh on PATH (on Windows use the .exe, not npm's \
+             .cmd/.ps1 shim) (https://github.com/deepseek-ai/deepseek-harness) to run \
              this test (validated locally against a real dsh runtime)"
         );
         return;
@@ -152,8 +178,9 @@ async fn real_runtime_handshake() {
 async fn real_runtime_smoke() {
     let Some(runtime_bin) = resolve_runtime_bin() else {
         eprintln!(
-            "skipping real-runtime smoke: no dsh binary found; set DSH_RUNTIME_BIN \
-             or put dsh on PATH (https://github.com/deepseek-ai/deepseek-harness) to run \
+            "skipping real-runtime smoke: no directly executable dsh runtime found; \
+             set DSH_RUNTIME_BIN or put dsh on PATH (on Windows use the .exe, not npm's \
+             .cmd/.ps1 shim) (https://github.com/deepseek-ai/deepseek-harness) to run \
              this test (validated locally against a real dsh runtime)"
         );
         return;
