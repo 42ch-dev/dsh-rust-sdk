@@ -2,9 +2,11 @@
 
 English | [中文](README.zh.md)
 
-[![Rust](https://img.shields.io/badge/rust-stable-orange)](rust-toolchain.toml)
+[![Rust](https://img.shields.io/badge/rust-stable-orange?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
+[![Tests](https://img.shields.io/badge/tests-211%20passing-brightgreen)](#testing)
 
 See the [CHANGELOG](CHANGELOG.md) for the release history, and the
 [architecture overview](.agents/specs/architecture/overview.md) for the current design and the future
