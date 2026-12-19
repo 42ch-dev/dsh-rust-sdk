@@ -2,6 +2,41 @@
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-19
+
+### Added
+- Add `ProcessMonitor` (from `HarnessClient::process_monitor()` and `DeepSeekHarness::process_monitor()`): runtime pid, running/exit status, `wait_for_exit()`, the retained stderr tail, and a live `StderrSubscription`.
+- Contain the runtime process tree on every platform: Unix runtimes are process-group leaders and Windows runtimes are assigned to a kill-on-close Job Object; forced close and drop terminate descendants as well as the direct child.
+- Add `ClosePolicy::{Graceful, Forced}` and `close_with()` on both client layers. `close()` remains the graceful path; `Forced` skips shutdown and grace intervals and immediately terminates the runtime tree.
+- Retain and expose the startup `serverInfo` through `HarnessClient::server_info()` and `DeepSeekHarness::server_info()`.
+- Publish the terminal process state to all waiters from request, read-loop, close, and teardown paths, and mark forced terminations as non-successful even when a Windows Job Object reports exit code 0.
+- Mark a Unix close that escalates past the EOF grace as non-successful even when the runtime catches SIGTERM and exits 0, and make pending-request registration reject every terminal process status, including exits observed without a code.
+
+### Changed
+- Move the engineering corpus to the `.agents/` layout: specs under `.agents/specs/<class>/<topic>.md`, knowledge under `.agents/knowledge/`, ADRs under `.agents/adr/`; the root `ARCHITECTURE.md` is now the `architecture/overview.md` spec and `Cargo.toml` packages the specs tree.
+- Bring the specs to the five-section skeleton and update every cross-reference to the `.agents/specs/` paths.
+- Fix the documentation follow-ups from #35/#36: freeze the process-lifecycle spec, document the Windows Job Object attach window, reword the "lock-free observer" and `vn-code` references, and fix the packaged spec links.
+- The CI keyless handshake now verifies `@deepseek-ai/dsh@0.2.3-alpha.4`. The wire surface is unchanged: upstream still declares eight request methods and six server-to-client notifications, the crate still sends the same six methods and models four notifications, and the two new optional params (`session/prompt.timeZone`, `session/resume.permissionMode`) are omitted.
+- The launch surface is unchanged (six launcher flags, the `sdk`/`sdk-minimal` profiles, and `$DSH_HOME/sessions`), while the CLI's Node floor is now `^24.22.3 || >=26.13.1`; CI runs that exact v24 floor.
+- The verified-runtime table records `0.2.3-alpha.4`; no Rust source or public-API change.
+- The CI keyless handshake now verifies `@deepseek-ai/dsh@0.3.0-rc.1`. The SDK wire surface is unchanged: `packages/sdk/protocol/src` and `packages/sdk/client/src` are byte-identical to `0.2.3-alpha.4`, so the crate still sends the same six methods and models four notifications.
+- The launch surface is unchanged (six launcher flags, the `sdk`/`sdk-minimal` profiles, `$DSH_HOME/sessions`, and the same Node floor); the new `sdk-preset` profile is additive and no crate obligation names it.
+- The verified-runtime table and both `.mstar/specs/` baselines record `0.3.0-rc.1`; no Rust source or public-API change.
+- The CI keyless handshake now verifies `@deepseek-ai/dsh@0.3.0-rc.2`. The SDK wire surface is unchanged: `packages/sdk/{protocol,client,server}/src`, `python/sdk`, and `apps/cli/src` are byte-identical to `0.3.0-rc.1`, so the crate still sends the same six methods and models four notifications.
+- The launch surface is unchanged (six launcher flags, the `sdk`/`sdk-preset`/`sdk-minimal` profiles, `$DSH_HOME/sessions`, and the same Node floor); the new `cua-mcp` profile is additive and no crate obligation names it.
+- The verified-runtime table and both `.mstar/specs/` baselines record `0.3.0-rc.2`; no Rust source or public-API change.
+- The CI keyless handshake now verifies `@deepseek-ai/dsh@0.3.0-rc.3`. The SDK wire surface is unchanged: `packages/sdk/{protocol,client,server}/src`, `python/sdk`, and `apps/cli/src` are byte-identical to `0.3.0-rc.2`, so the crate still sends the same six methods and models four notifications.
+- The launch surface is unchanged (six launcher flags, the `sdk`/`sdk-preset`/`sdk-minimal`/`cua-mcp` profiles, `$DSH_HOME/sessions`, and the same Node floor; only the CLI package version line moved).
+- The verified-runtime table and both `.mstar/specs/` baselines record `0.3.0-rc.3`; no Rust source or public-API change.
+- `DeepSeekHarness::server_info()` now returns an owned `ServerInfo` clone, matching the owned return of `HarnessClient::server_info()` (which stays `Option<ServerInfo>` until initialization succeeds).
+
+### Fixed
+- Windows and macOS now run the crate's build, clippy, and test gates in CI alongside Linux; the suite no longer assumes POSIX absolute paths or Unix-only error kinds.
+- On Windows, runtime script targets are rejected before launch with an actionable `Error::Config`: npm's `.cmd`/`.ps1` shims, Node.js scripts, and extensionless non-PE shims cannot be started without a shell. Point `Config::dsh_bin` / `DSH_RUNTIME_BIN` at a directly executable runtime `.exe`.
+- The runtime child is launched with `CREATE_NO_WINDOW` on Windows, so an embedding GUI or desktop app does not receive a console window.
+- Windows close behavior is documented and tested: there is no SIGTERM tier; cooperative shutdown and stdin EOF are attempted first, then the child is force-terminated.
+- Spontaneous runtime death on Windows now reliably carries the child exit code into EOF-path transport diagnostics.
+
 ## [0.2.4] - 2026-11-06
 
 ### Changed
