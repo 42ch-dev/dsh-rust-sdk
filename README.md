@@ -292,8 +292,11 @@ empty `reasoningEffort`, so blank is dropped rather than sent.
 `session/prompt`; `None` (the default) waits indefinitely.
 
 Sessions created by `start_session` may run concurrently: the harness owns
-the spawned child behind an async mutex, sessions interleave at the
-`session/prompt` write, and each waits on its own subscription.
+the spawned child behind an async reader–writer lock, ordinary requests share
+the read path, and sessions interleave at the `session/prompt` write before
+each waits on its own subscription. A pending `Session::wait()` therefore
+does not block another session's requests; only `close` / `close_with` takes
+exclusive access.
 
 ### `Session::run` — one activity interval
 

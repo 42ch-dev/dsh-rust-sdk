@@ -261,8 +261,10 @@ harness 主目录遵循**运行时自身的优先级**，从高到低：
 `Config::request_timeout` 约束其余每一个请求，包括 `session/prompt`；
 `None`（默认值）表示无限等待。
 
-`start_session` 创建的会话可以并发运行：harness 在异步互斥锁后持有拉起的
-子进程，各会话在 `session/prompt` 写入处交错，并各自在自己的订阅上等待。
+`start_session` 创建的会话可以并发运行：harness 在异步读写锁后持有拉起的
+子进程，普通请求共享读路径，各会话在 `session/prompt` 写入处交错，然后各自
+在自己的订阅上等待。因此挂起的 `Session::wait()` 不会阻塞其他会话的请求；
+只有 `close` / `close_with` 需要独占访问。
 
 ### `Session::run` —— 一次活动区间
 

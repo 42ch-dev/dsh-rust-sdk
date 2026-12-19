@@ -124,10 +124,11 @@ The crate models the SDK runtime protocol, not the wider DSH application API:
   observation without a prompt; `Session::wait` wraps `session/wait` for an
   existing SDK-owned session.
 
-The high-level turns can run concurrently, but an individual turn has no
-cancellation RPC. `request_timeout` only abandons the local wait. Closing the
-harness (especially with `ClosePolicy::Forced`) ends the runtime and its
-in-flight work.
+The high-level turns can run concurrently, and a pending `Session::wait`
+shares the harness read path with other sessions' requests rather than
+blocking them. An individual turn has no cancellation RPC; `request_timeout`
+only abandons the local wait. Closing the harness (especially with
+`ClosePolicy::Forced`) ends the runtime and its in-flight work.
 
 ### Platform behavior
 
