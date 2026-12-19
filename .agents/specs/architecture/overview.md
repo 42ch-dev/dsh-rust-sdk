@@ -36,8 +36,8 @@ application / supervisor
         │  start / run / close_with
         ▼
 ┌────────────────────────────────────────────────────────────┐
-│ DeepSeekHarness (Python-parity high level)                 │
-│   Session::run, resume, working directory, server_info     │
+│ DeepSeekHarness (Python-parity high level + observation)   │
+│   Session::run, resume, wait, subscribe, working directory │
 ├────────────────────────────────────────────────────────────┤
 │ HarnessClient (low-level)                                  │
 │   request, initialize, prompt, resume, subscriptions       │
@@ -113,11 +113,16 @@ performs no version negotiation.
 The crate models the SDK runtime protocol, not the wider DSH application API:
 
 - requests sent: `initialize`, `session/prompt`, `session/resume`,
-  `session/working-directory/get`, `session/working-directory/set`, `shutdown`;
+  `session/wait`, `session/working-directory/get`,
+  `session/working-directory/set`, `shutdown`;
 - notifications consumed: `session.event`, `session.status`, `subagent.started`,
   `subagent.finished` (unknown methods remain opaque);
 - `Session::run` posts `session/prompt`, waits for the inbox receipt and root
   `idle`, and returns the Python-parity `RunResult`.
+- `Session::id`, `Session::subscribe`, and
+  `DeepSeekHarness::subscribe_session_tree` provide passive notification
+  observation without a prompt; `Session::wait` wraps `session/wait` for an
+  existing SDK-owned session.
 
 The high-level turns can run concurrently, but an individual turn has no
 cancellation RPC. `request_timeout` only abandons the local wait. Closing the

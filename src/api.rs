@@ -186,6 +186,27 @@ impl DeepSeekHarness {
         &self.dsh_home
     }
 
+    /// Observe a session tree without sending a prompt.
+    ///
+    /// This is the passive counterpart of the subscription
+    /// [`Session::run`] creates internally: the returned
+    /// [`NotificationSubscription`] delivers every notification for `root`
+    /// and its discovered descendants, in transport order, from this point
+    /// onward. It accepts an id that the runtime has not opened yet so a
+    /// caller can subscribe before [`DeepSeekHarness::resume_session`].
+    ///
+    /// A subscription created after the client has closed is born failed,
+    /// matching [`HarnessClient::subscribe_session_tree`]. The receiver is
+    /// independent of the client lock, so a caller can keep draining it while
+    /// issuing requests such as [`Session::wait`]. No prompt is sent and no
+    /// session is created by this call.
+    ///
+    /// [`Session::run`]: Session::run
+    #[must_use]
+    pub async fn subscribe_session_tree(&self, root: &str) -> NotificationSubscription {
+        self.client.lock().await.subscribe_session_tree(root)
+    }
+
     /// Shut the runtime down gracefully and reap it (the close ladder).
     ///
     /// On Windows there is no SIGTERM tier: after stdin EOF and the EOF grace
@@ -263,6 +284,39 @@ pub struct Session<'a> {
 }
 
 impl Session<'_> {
+    /// The SDK-side session id this handle is bound to.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// Observe this session tree without sending a prompt.
+    ///
+    /// Equivalent to [`DeepSeekHarness::subscribe_session_tree`] for this
+    /// handle's id. The subscription starts at the call, not at session
+    /// creation: notifications emitted earlier are not replayed.
+    #[must_use]
+    pub async fn subscribe(&self) -> NotificationSubscription {
+        self.harness.subscribe_session_tree(&self.session_id).await
+    }
+
+    /// Wait for this session and its in-process descendants to stay idle.
+    ///
+    /// This wraps `session/wait`. The runtime only observes an existing
+    /// SDK-owned session, so a handle created by
+    /// [`DeepSeekHarness::start_session`] must be materialized first (for
+    /// example by [`Session::get_working_directory`]) and a resumed session
+    /// must come from [`DeepSeekHarness::resume_session`]. The call does not
+    /// send input and does not start a turn.
+    pub async fn wait(&self) -> Result<(), Error> {
+        self.harness
+            .client
+            .lock()
+            .await
+            .wait_for_session(&self.session_id)
+            .await
+    }
+
     /// Run one user turn and wait for the agent to go idle.
     ///
     /// Parity scope: the step sequence below follows the Python SDK's run

@@ -1374,3 +1374,60 @@ async fn resume_session_returns_a_handle_bound_to_the_resumed_id() {
     );
     h.close().await.expect("clean close");
 }
+
+#[tokio::test]
+async fn passive_subscription_and_session_wait_do_not_prompt() {
+    // The session-control UI needs to observe a known session and wait for it
+    // to become idle without sending a prompt. The script has no
+    // `session/prompt` expectation, so crossing that boundary would fail the
+    // peer immediately. Both the pre-resume root subscription and the
+    // per-Session subscription must observe the `session/status` notification.
+    let script = [
+        expect("initialize"),
+        respond(server_info_result()),
+        expect_params("session/resume", json!({"sessionId": ROOT_SESSION})),
+        respond(json!({})),
+        expect_params("session/wait", json!({"sessionId": ROOT_SESSION})),
+        emit("session.status", idle(ROOT_SESSION)),
+        respond(json!({})),
+        exit(0),
+    ];
+    let mut h = harness(&script).await;
+
+    let mut root_subscription = h.subscribe_session_tree(ROOT_SESSION).await;
+    let session = h
+        .resume_session(ROOT_SESSION)
+        .await
+        .expect("resume succeeds");
+    assert_eq!(session.id(), ROOT_SESSION);
+
+    let generated = h.start_session(None);
+    assert!(
+        generated.id().starts_with("session-"),
+        "the default id keeps the Python `session-<hex>` shape"
+    );
+
+    let mut session_subscription = session.subscribe().await;
+    session.wait().await.expect("wait returns after idle");
+
+    let from_root =
+        tokio::time::timeout(std::time::Duration::from_secs(2), root_subscription.recv())
+            .await
+            .expect("root subscription received a notification")
+            .expect("root subscription is open");
+    let from_session = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        session_subscription.recv(),
+    )
+    .await
+    .expect("session subscription received a notification")
+    .expect("session subscription is open");
+    assert_eq!(from_root.method, "session.status");
+    assert_eq!(from_session.method, "session.status");
+    assert_eq!(
+        from_root.payload.get("status").and_then(Value::as_str),
+        Some("idle")
+    );
+
+    h.close().await.expect("clean close");
+}

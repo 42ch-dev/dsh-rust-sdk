@@ -2,9 +2,11 @@
 
 English | [中文](README.zh.md)
 
-[![Rust](https://img.shields.io/badge/rust-stable-orange)](rust-toolchain.toml)
+[![Rust](https://img.shields.io/badge/rust-stable-orange?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
+[![Tests](https://img.shields.io/badge/tests-211%20passing-brightgreen)](#testing)
 
 See the [CHANGELOG](CHANGELOG.md) for the release history, and the
 [architecture overview](.agents/specs/architecture/overview.md) for the current design and the future
@@ -14,7 +16,7 @@ Rust client SDK for the [DeepSeek Harness](https://github.com/deepseek-ai/deepse
 (DSH) runtime. The runtime is the `dsh` CLI booted under a named profile —
 this crate spawns it as a subprocess (`dsh --profile sdk`, the profile
 default) and speaks its stdio JSON-RPC 2.0 protocol. One crate, two layers:
-the high-level Python-parity API (`DeepSeekHarness` / `Session::run` /
+the high-level API (`DeepSeekHarness`, `Session` run/observe/wait, and
 `RunResult`) and the low-level protocol client (`HarnessClient`).
 
 The crate is the design twin of the official
@@ -80,8 +82,8 @@ and a reading of the **upstream SDK-facing surface** at the release tag.
 | `0.2.1-rc.2` | verified | keyless handshake; SDK-surface diff at `dsh-v0.2.1-rc.2` |
 | `0.2.1-rc.1` | verified | keyless handshake; wire and launch contract re-verified at `dsh-v0.2.1-rc.1` |
 
-The crate sends only six methods — `initialize`, `session/prompt`,
-`session/resume`, `session/working-directory/get`,
+The crate sends only seven methods — `initialize`, `session/prompt`,
+`session/resume`, `session/wait`, `session/working-directory/get`,
 `session/working-directory/set`, and `shutdown` — and parses what comes back
 tolerantly, so an unknown field never fails a response: additive upstream
 changes between these releases are expected to pass through unchanged.
@@ -257,8 +259,8 @@ was launched with.
   transport, speaks the JSON-RPC 2.0 wire protocol, and fans notifications
   out to subscriptions. Exposes `LaunchSpec`, `ClientTimeouts`, and
   `NotificationSubscription`.
-- `DeepSeekHarness` / `Session` (high-level): the Python-parity owned-run
-  API on top of `HarnessClient`.
+- `DeepSeekHarness` / `Session` (high-level): Python-parity running plus
+  passive session observation and session control on top of `HarnessClient`.
 - `Input` accepts either plain text (`Input::Text`) or raw content blocks
   (`Input::Blocks`), mirroring Python's `normalize_input`.
 
@@ -344,9 +346,9 @@ parity). Every request the crate sends is bounded by a configured timeout
 the waits themselves are not. Callers needing a bound on a wait wrap the call
 in `tokio::time::timeout` — this bounds the local wait, not the runtime's turn.
 
-### Session lifecycle and working directory
+### Session lifecycle, observation, and working directory
 
-Three more Python-parity wrappers sit beside `run`:
+These high-level operations sit beside `run`:
 
 - `DeepSeekHarness::resume_session(session_id)` restores a persisted session
   and returns a `Session` handle bound to the same id. Upstream keeps the
@@ -362,6 +364,14 @@ Three more Python-parity wrappers sit beside `run`:
   the validated absolute result on the same terms. A relative `path` resolves
   against the session's current directory; the session origin and permissions
   are unchanged.
+- `Session::id()` returns the bound session id without starting anything.
+- `DeepSeekHarness::subscribe_session_tree(root)` and `Session::subscribe()`
+  create a passive `NotificationSubscription` for the session tree, without
+  sending a prompt. Subscribe before `resume_session` to retain notifications
+  emitted during the restore.
+- `Session::wait()` wraps `session/wait`: it waits for an already-existing
+  SDK-owned session tree to stay idle and rejects an unknown id. It does not
+  create a session or start a turn.
 
 ### Session format
 
@@ -495,8 +505,10 @@ root-idle notification a run depends on — rather than hang forever or return
 a silently truncated result, `Session::run` then **fails fast** with
 `Error::SdkProtocol`. A caller expecting very large bursts can bypass the cap
 only via the low-level `HarnessClient::spawn_with_broadcast_capacity` instead
-of `DeepSeekHarness::start`. For arrival-order observation of every
-notification, pass the per-notification callback to `Session::run` (above).
+of `DeepSeekHarness::start`. For arrival-order observation during a turn, pass
+the per-notification callback to `Session::run` (above). For observation
+without a turn, use `Session::subscribe()` or
+`DeepSeekHarness::subscribe_session_tree()`.
 
 ## Environment variables
 
@@ -576,9 +588,10 @@ Each row names what it was and what replaces it:
 
 ## Testing
 
-- `cargo test` — wire-protocol, lifecycle, and `Session::run` semantics
-  suites against a scripted fake runtime (no real runtime needed). CI runs
-  these build, clippy, and test gates on Ubuntu, Windows, and macOS.
+- `cargo test` — wire-protocol, lifecycle, passive-observation/session-wait,
+  and `Session::run` semantics suites against a scripted fake runtime (no
+  real runtime needed). CI runs these build, clippy, and test gates on Ubuntu,
+  Windows, and macOS.
 - `tests/real_runtime.rs` — a keyless handshake tier (start → `initialize` →
   close against a real `dsh`, no API key) that runs when a directly
   executable `dsh` runtime (`dsh` on Unix, `dsh.exe` on Windows) is available,

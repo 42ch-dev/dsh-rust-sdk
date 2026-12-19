@@ -133,8 +133,8 @@ pub use protocol::{
     IncomingRequest, InitializeParams, InitializeResult, JsonRpcErrorBody, JsonRpcId,
     JsonRpcResponse, JsonRpcResponseOutcome, Notification, ServerInfo, SessionEventNotification,
     SessionPromptParams, SessionPromptResult, SessionResumeParams, SessionStatusNotification,
-    SessionWorkingDirectoryParams, SessionWorkingDirectoryResult, SessionWorkingDirectorySetParams,
-    SubagentFinishedNotification, SubagentStartedNotification,
+    SessionWaitParams, SessionWorkingDirectoryParams, SessionWorkingDirectoryResult,
+    SessionWorkingDirectorySetParams, SubagentFinishedNotification, SubagentStartedNotification,
 };
 pub use runtime::Config;
 pub use transport::JsonRpcLineTransport;
