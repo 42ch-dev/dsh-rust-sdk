@@ -82,8 +82,8 @@ and a reading of the **upstream SDK-facing surface** at the release tag.
 | `0.2.1-rc.2` | verified | keyless handshake; SDK-surface diff at `dsh-v0.2.1-rc.2` |
 | `0.2.1-rc.1` | verified | keyless handshake; wire and launch contract re-verified at `dsh-v0.2.1-rc.1` |
 
-The crate sends only six methods — `initialize`, `session/prompt`,
-`session/resume`, `session/working-directory/get`,
+The crate sends only seven methods — `initialize`, `session/prompt`,
+`session/resume`, `session/wait`, `session/working-directory/get`,
 `session/working-directory/set`, and `shutdown` — and parses what comes back
 tolerantly, so an unknown field never fails a response: additive upstream
 changes between these releases are expected to pass through unchanged.

@@ -75,10 +75,10 @@ crate 处于预发布线时，裸的 `cargo add deepseek-harness-sdk` 可能不�
 | `0.2.1-rc.2` | 已验证 | 无密钥握手；`dsh-v0.2.1-rc.2` 的 SDK 表面差异审计 |
 | `0.2.1-rc.1` | 已验证 | 无密钥握手；在 `dsh-v0.2.1-rc.1` 重新核对线上协议与启动契约 |
 
-crate 只发送六个方法——`initialize`、`session/prompt`、`session/resume`、
-`session/working-directory/get`、`session/working-directory/set` 与
-`shutdown`——并且对返回内容宽容解析：未知字段不会让响应解析失败。因此这些版本
-之间的上游增量变化预期可以原样透传。
+crate 只发送七个方法——`initialize`、`session/prompt`、`session/resume`、
+`session/wait`、`session/working-directory/get`、
+`session/working-directory/set` 与 `shutdown`——并且对返回内容宽容解析：未知字段
+不会让响应解析失败。因此这些版本之间的上游增量变化预期可以原样透传。
 
 表中之外的版本**未经验证**。握手任务实际运行的版本由
 `.github/workflows/ci.yml` 中的固定值指明。
