@@ -65,20 +65,20 @@ async fn probe_dsh_version(runtime_bin: &str) -> Option<String> {
 /// Whether `path` is a runtime this test can launch directly. On Windows that
 /// means a `.exe`: npm's `dsh.cmd`/`dsh.ps1`/extensionless shell shims are not
 /// launchable by the SDK (and are rejected by the launcher).
+#[cfg(windows)]
 fn directly_launchable(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        path.extension()
+    path.is_file()
+        && path
+            .extension()
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-    }
-    #[cfg(not(windows))]
-    {
-        true
-    }
+}
+
+/// On Unix a file with execute permission (or a Node script with its shebang)
+/// is directly launchable; the test's existence gate is the whole check.
+#[cfg(not(windows))]
+fn directly_launchable(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// Resolve the runtime binary: `DSH_RUNTIME_BIN` (non-empty and directly
