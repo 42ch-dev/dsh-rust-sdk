@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+- Add passive session observation to the high-level API: `Session::id()`,
+  `Session::subscribe()`, and `DeepSeekHarness::subscribe_session_tree(root)`
+  return the existing session-tree `NotificationSubscription` without sending
+  a prompt.
+- Add `Session::wait()` and `HarnessClient::wait_for_session()` for the
+  runtime's `session/wait` request, which observes an existing SDK-owned
+  session and rejects an unknown id.
+
 ## [0.2.5] - 2026-12-19
 
 ### Added

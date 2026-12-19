@@ -15,8 +15,8 @@
 （DSH）运行时的 Rust 客户端 SDK。运行时即**在具名 profile 下启动的 `dsh`
 CLI**——本 crate 以 `dsh --profile sdk`（profile 默认值）把运行时作为
 子进程拉起，并讲它的 stdio JSON-RPC 2.0 协议。一个 crate，两层 API：
-Python 对齐的高层 API（`DeepSeekHarness` / `Session::run` /
-`RunResult`）与底层协议客户端（`HarnessClient`）。
+高层 API（`DeepSeekHarness`、`Session` 的运行/观察/等待与 `RunResult`）
+与底层协议客户端（`HarnessClient`）。
 
 本 crate 是官方
 [Python SDK](https://github.com/deepseek-ai/deepseek-harness) 的设计孪生，
@@ -233,7 +233,7 @@ harness 主目录遵循**运行时自身的优先级**，从高到低：
   JSON-RPC 2.0 线上协议，并把通知扇出到各订阅。暴露 `LaunchSpec`、
   `ClientTimeouts` 与 `NotificationSubscription`。
 - `DeepSeekHarness` / `Session`（高层）：构建在 `HarnessClient` 之上的
-  Python 对齐 owned-run API。
+  Python 对齐运行、被动会话观察与会话控制能力。
 - `Input` 接受纯文本（`Input::Text`）或原始内容块（`Input::Blocks`），
   镜像 Python 的 `normalize_input`。
 
@@ -306,7 +306,7 @@ pub async fn run(
 
 ### 会话生命周期、观察与工作目录
 
-`run` 之外还有三个 Python 对齐的包装方法：
+这些高层操作与 `run` 并列：
 
 - `DeepSeekHarness::resume_session(session_id)` 恢复一个已持久化的会话，
   并返回绑定到同一 id 的 `Session` 句柄。上游保留已存储的会话身份与目录，
@@ -318,13 +318,12 @@ pub async fn run(
   响应缺少 `cwd` 字符串时报 `Error::SdkProtocol`。
 - `Session::set_working_directory(path)` 以同样的语义修改该目录并返回校验
   后的绝对结果。相对 `path` 相对于会话当前目录解析；会话来源与权限不变。
-
-被动观察不会发送输入：`Session::id()` 返回绑定的 id，
-`Session::subscribe()`（或 `DeepSeekHarness::subscribe_session_tree(root)`）
-为该会话树创建 `NotificationSubscription`，而 `Session::wait()` 包装
-`session/wait`。在 `resume_session` 之前订阅，才能保留恢复期间产生的通知。
-`session/wait` 只观察已存在的 SDK 会话，未知 id 会被拒绝；订阅与等待都不会
-创建会话或启动回合。
+- `Session::id()` 返回绑定的会话 id，不会启动任何内容。
+- `DeepSeekHarness::subscribe_session_tree(root)` 与 `Session::subscribe()`
+  为该会话树创建被动的 `NotificationSubscription`，不发送 prompt。在
+  `resume_session` 之前订阅，才能保留恢复期间产生的通知。
+- `Session::wait()` 包装 `session/wait`：等待一个已存在的 SDK 会话树保持
+  idle，并拒绝未知 id。它不会创建会话或启动回合。
 
 ### 会话格式
 
@@ -443,8 +442,9 @@ fork 不会新增树边。树通知经由一条容量上限为 4096、drop-oldes
 通知——此时 `Session::run` 不会永远挂起或返回静默截断的结果，而是
 **快速失败**，报 `Error::SdkProtocol`。预期超大突发量的调用方只能经由
 底层 `HarnessClient::spawn_with_broadcast_capacity` 绕过该上限，而不是用
-`DeepSeekHarness::start`。如需按到达顺序观察每条通知，请给 `Session::run`
-传入逐通知回调（见上文）。
+`DeepSeekHarness::start`。如需在一次回合中按到达顺序观察每条通知，请给
+`Session::run` 传入逐通知回调（见上文）。如需在不发起回合的情况下观察，
+请使用 `Session::subscribe()` 或 `DeepSeekHarness::subscribe_session_tree()`。
 
 ## 环境变量
 
@@ -515,9 +515,9 @@ fork 不会新增树边。树通知经由一条容量上限为 4096、drop-oldes
 
 ## 测试
 
-- `cargo test` —— 针对脚本化 fake runtime 的线上协议、生命周期与
-  `Session::run` 语义测试套件（无需真实运行时）。CI 在 Ubuntu、Windows 与
-  macOS 上运行这些构建、clippy 与测试门禁。
+- `cargo test` —— 针对脚本化 fake runtime 的线上协议、生命周期、被动观察与
+  会话等待、`Session::run` 语义测试套件（无需真实运行时）。CI 在 Ubuntu、
+  Windows 与 macOS 上运行这些构建、clippy 与测试门禁。
 - `tests/real_runtime.rs` —— 一个**无密钥握手层**（针对真实 `dsh` 的
   start → `initialize` → close，无需 API key），在可取得可直接执行的 `dsh`
   运行时（Unix 为 `dsh`，Windows 为 `dsh.exe`）时运行；外加一个由
