@@ -18,7 +18,7 @@ use crate::error::Error;
 use crate::platform::ProcessGuard;
 use crate::protocol::{
     ContentBlock, InitializeParams, InitializeResult, ServerInfo, SessionPromptParams,
-    SessionPromptResult, SessionResumeParams, SessionWorkingDirectoryParams,
+    SessionPromptResult, SessionResumeParams, SessionWaitParams, SessionWorkingDirectoryParams,
     SessionWorkingDirectoryResult, SessionWorkingDirectorySetParams,
 };
 use crate::transport::{write_frame, JsonRpcLineTransport};
@@ -587,6 +587,22 @@ impl HarnessClient {
             session_id: session_id.into(),
         };
         self.request("session/resume", Some(serde_json::to_value(params)?))
+            .await?;
+        Ok(())
+    }
+
+    /// Wait for a session's owned tree to become idle.
+    ///
+    /// Upstream `session/wait` (`packages/sdk/server/src/server.ts` at
+    /// `dsh-v0.3.0-rc.3`): the runtime observes an existing SDK-owned session.
+    /// An unknown or retired id is an error response ([`Error::JsonRpc`]),
+    /// never a newly created session. The result body is `{}` on success.
+    /// A later waking input can still resume the session after this resolves.
+    pub async fn wait_for_session(&mut self, session_id: impl Into<String>) -> Result<(), Error> {
+        let params = SessionWaitParams {
+            session_id: session_id.into(),
+        };
+        self.request("session/wait", Some(serde_json::to_value(params)?))
             .await?;
         Ok(())
     }

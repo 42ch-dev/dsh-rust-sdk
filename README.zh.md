@@ -302,7 +302,7 @@ pub async fn run(
 
 两段等待——等回执与等 idle——都是**无界**的（Python 对齐）。crate 发出的每个请求都受所配置的超时约束（`session/prompt` 与下文的会话生命周期包装方法受 `Config::request_timeout` 约束；`initialize` 受 `Config::initialize_timeout` 约束），但两段等待本身不受约束。需要为等待设置边界的调用方请用 `tokio::time::timeout` 包住该调用——这只约束本地等待，不约束运行时侧的执行。
 
-### 会话生命周期与工作目录
+### 会话生命周期、观察与工作目录
 
 `run` 之外还有三个 Python 对齐的包装方法：
 
@@ -316,6 +316,13 @@ pub async fn run(
   响应缺少 `cwd` 字符串时报 `Error::SdkProtocol`。
 - `Session::set_working_directory(path)` 以同样的语义修改该目录并返回校验
   后的绝对结果。相对 `path` 相对于会话当前目录解析；会话来源与权限不变。
+
+被动观察不会发送输入：`Session::id()` 返回绑定的 id，
+`Session::subscribe()`（或 `DeepSeekHarness::subscribe_session_tree(root)`）
+为该会话树创建 `NotificationSubscription`，而 `Session::wait()` 包装
+`session/wait`。在 `resume_session` 之前订阅，才能保留恢复期间产生的通知。
+`session/wait` 只观察已存在的 SDK 会话，未知 id 会被拒绝；订阅与等待都不会
+创建会话或启动回合。
 
 ### 会话格式
 

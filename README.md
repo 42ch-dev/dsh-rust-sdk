@@ -344,7 +344,7 @@ parity). Every request the crate sends is bounded by a configured timeout
 the waits themselves are not. Callers needing a bound on a wait wrap the call
 in `tokio::time::timeout` — this bounds the local wait, not the runtime's turn.
 
-### Session lifecycle and working directory
+### Session lifecycle, observation, and working directory
 
 Three more Python-parity wrappers sit beside `run`:
 
@@ -362,6 +362,14 @@ Three more Python-parity wrappers sit beside `run`:
   the validated absolute result on the same terms. A relative `path` resolves
   against the session's current directory; the session origin and permissions
   are unchanged.
+
+Passive observation does not send input: `Session::id()` returns the bound id,
+`Session::subscribe()` (or `DeepSeekHarness::subscribe_session_tree(root)`)
+creates a `NotificationSubscription` for that tree, and `Session::wait()`
+wraps `session/wait`. Subscribe before `resume_session` to retain resume
+notifications. `session/wait` observes an already-existing SDK-owned session
+and rejects an unknown id; neither the subscription nor the wait creates a
+session or starts a turn.
 
 ### Session format
 

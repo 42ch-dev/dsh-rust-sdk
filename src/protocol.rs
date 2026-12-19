@@ -207,6 +207,18 @@ pub struct SessionResumeParams {
     pub session_id: String,
 }
 
+/// Parameters for `session/wait`.
+///
+/// Upstream `packages/sdk/protocol/src/types.ts` at `dsh-v0.3.0-rc.3`:
+/// `SessionWaitParams { sessionId }`. The runtime rejects an id it does not
+/// own instead of creating a session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionWaitParams {
+    /// The SDK-side session id whose owned tree should become idle.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+}
+
 /// Parameters for `session/working-directory/get`.
 ///
 /// Upstream `packages/sdk/protocol/src/types.ts` at `dsh-v0.2.1-rc.1`:
@@ -692,6 +704,14 @@ mod tests {
     #[test]
     fn session_resume_params_round_trip() {
         let params = SessionResumeParams {
+            session_id: "s1".into(),
+        };
+        assert_round_trip(&params, r#"{"sessionId":"s1"}"#);
+    }
+
+    #[test]
+    fn session_wait_params_round_trip() {
+        let params = SessionWaitParams {
             session_id: "s1".into(),
         };
         assert_round_trip(&params, r#"{"sessionId":"s1"}"#);
