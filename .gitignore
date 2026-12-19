@@ -26,6 +26,6 @@ target
 # Local tooling scratch (omp video-agent plugin root)
 .video_agent/
 
-# Morning Star harness: the process root stays local.
+# Local process root stays untracked.
 # Tracked results live under .agents/ (knowledge, specs, adr).
 .mstar/

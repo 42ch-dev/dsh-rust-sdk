@@ -1,6 +1,6 @@
 ---
 name: corpus-discovery
-description: "Use before answering how this project works or why it was built this way: find and read the existing knowledge, current-state spec, ADR or CONCEPTS.md material with plain file and Git reads. Read-only; no Morning Star CLI, store or plugin is required."
+description: "Use before answering how this project works or why it was built this way: find and read the existing knowledge, current-state spec, ADR or CONCEPTS.md material with plain file and Git reads. Read-only; no special CLI, store or plugin is required."
 ---
 
 # corpus-discovery
