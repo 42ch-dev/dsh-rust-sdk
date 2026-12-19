@@ -20,6 +20,7 @@
 
 mod close_ladder;
 mod core;
+mod process;
 mod read_loop;
 mod session_tree;
 mod subscription;
@@ -28,6 +29,9 @@ mod subscription;
 // re-exports in `lib.rs`) are unchanged by the split.
 pub(crate) use self::core::FORBIDDEN_ENV_KEYS;
 pub use self::core::{ClientTimeouts, HarnessClient, LaunchSpec};
+pub use self::process::{
+    ClosePolicy, ProcessExit, ProcessMonitor, ProcessStatus, StderrSubscription,
+};
 pub use self::subscription::NotificationSubscription;
 
 use std::collections::{HashMap, VecDeque};
@@ -39,7 +43,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, oneshot};
 
 use crate::error::Error;
-use crate::protocol::Notification;
+use crate::protocol::{Notification, ServerInfo};
 
 /// Default capacity of the notification broadcast channel. When a slow
 /// receiver falls more than this many notifications behind, the oldest are
@@ -98,6 +102,13 @@ struct SharedState {
     closed: bool,
     /// Captured runtime stderr, newest last, bounded to [`STDERR_TAIL_LIMIT`].
     stderr_tail: VecDeque<String>,
+    /// Current process lifecycle state, updated once at the terminal edge.
+    process_status: ProcessStatus,
+    /// The client has entered its forced-termination path; the eventual exit
+    /// must not be reported as a clean success even if the OS reports code 0.
+    forced_termination: bool,
+    /// Server identity returned by the last successful `initialize`.
+    server_info: Option<ServerInfo>,
 }
 
 /// The inner pending map: request id -> response sender.
@@ -131,6 +142,12 @@ type PendingRequests = Arc<PendingMap>;
 /// indefinitely mid-turn. Sharing the `Option` closes the channel from
 /// either path, so the parked-`recv` behavior is honored uniformly.
 type NotificationsProducer = Arc<Mutex<Option<broadcast::Sender<Notification>>>>;
+
+/// The shared, droppable live-stderr broadcast producer. Mirrors the
+/// notification producer's `Option` shape: every teardown path drops the
+/// original `Sender`, which closes the channel and wakes parked
+/// [`StderrSubscription::recv`] waiters with [`Error::TransportClosed`].
+pub(crate) type StderrProducer = Arc<Mutex<Option<broadcast::Sender<String>>>>;
 
 /// Build a transport-closed error with the exit status and captured stderr
 /// tail appended (TS `closedError` parity).
@@ -210,13 +227,16 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Register a pending request, failing fast when the client closed or died
 /// since the caller's fast-fail check.
 ///
-/// The closed-flag check and the insert are one state-lock critical section
+/// The terminal-state check and the insert are one state-lock critical section
 /// (state → pending, the same order as the read loop's EOF drain in
 /// [`fail_all_pending`]), so a drain that happened between the caller's
 /// check and this call cannot strand the request: either the insert lands
 /// before the drain (covered by it) or the drain ran first and the check
-/// here observes the closed flag and fails fast. Returns `None` when
-/// registered, or the transport-closed error to fail fast with.
+/// here observes the closed flag or a terminal process status and fails fast.
+/// The process-status predicate matches the request fast-fail: an exit
+/// observed with no code (signal, unobserved, or EOF-deadline) is still
+/// terminal. Returns `None` when registered, or the transport-closed error to
+/// fail fast with.
 fn try_register_pending(
     pending: &PendingMap,
     state: &Mutex<SharedState>,
@@ -224,7 +244,7 @@ fn try_register_pending(
     tx: oneshot::Sender<Result<Value, Error>>,
 ) -> Option<Error> {
     let st = lock(state);
-    if st.closed || st.exit_code.is_some() {
+    if st.closed || st.exit_code.is_some() || !st.process_status.is_running() {
         return Some(closed_error(&st, "DeepSeek Harness runtime is not running"));
     }
     lock(pending).insert(id, tx);
@@ -359,6 +379,36 @@ mod tests {
     }
 
     #[test]
+    fn request_insert_after_terminal_process_status_fails_fast() {
+        // A terminal transition can have no exit code (a signal exit, an
+        // unobserved exit, or the EOF-deadline mark). The request fast-fail
+        // already treats that status as dead; the registration re-check must
+        // use the same predicate or a request can insert into the pending map
+        // after the runtime is gone.
+        let pending: PendingRequests = Arc::new(Mutex::new(HashMap::new()));
+        let state = Arc::new(Mutex::new(SharedState {
+            process_status: ProcessStatus::Exited(ProcessExit {
+                code: None,
+                success: false,
+            }),
+            ..SharedState::default()
+        }));
+
+        let (tx, mut rx) = oneshot::channel();
+        let err = try_register_pending(&pending, &state, "late".to_string(), tx)
+            .expect("a terminal process status must fail registration fast");
+        assert!(matches!(err, Error::TransportClosed(_)));
+        assert!(
+            lock(&pending).is_empty(),
+            "a terminal status must not leave a waiter in the pending map"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "the sender must be dropped unresolved by a failed registration"
+        );
+    }
+
+    #[test]
     fn fail_all_pending_drains_every_waiter_with_transport_closed() {
         // Teardown must resolve *every* pending waiter with a transport-
         // closed error carrying the process diagnostics, leaving the pending
@@ -369,6 +419,7 @@ mod tests {
             exit_code: Some(1),
             closed: true,
             stderr_tail: VecDeque::from(["fatal: exploded".to_string()]),
+            ..SharedState::default()
         }));
         let (tx1, rx1) = oneshot::channel();
         let (tx2, rx2) = oneshot::channel();

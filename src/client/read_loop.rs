@@ -13,10 +13,11 @@ use crate::error::Error;
 use crate::protocol::{IncomingFrame, JsonRpcId, JsonRpcResponseOutcome};
 use crate::transport::{write_frame, JsonRpcLineTransport};
 
+use super::process::ProcessMonitor;
 use super::session_tree::{record_session_relationship, ParentMap};
 use super::{
     fail_all_pending, lock, NotificationsProducer, PendingMap, PendingRequests, SharedState,
-    MAX_STDERR_LINE, STDERR_TAIL_LIMIT, TASK_JOIN_GRACE,
+    StderrProducer, MAX_STDERR_LINE, STDERR_TAIL_LIMIT, TASK_JOIN_GRACE,
 };
 
 /// The read loop's shared context: every client handle it needs to dispatch
@@ -25,7 +26,7 @@ pub(super) struct ReadContext {
     /// Weak stdin handle — the read loop answers client-directed requests;
     /// the client's owned handle keeps the pipe open.
     pub(super) stdin: Weak<tokio::sync::Mutex<ChildStdin>>,
-    /// Weak child handle — polled once on EOF for the exit code.
+    /// Weak child handle — polled on EOF for the exit code.
     pub(super) child: Weak<tokio::sync::Mutex<Child>>,
     /// In-flight requests by request id.
     pub(super) pending: PendingRequests,
@@ -40,6 +41,8 @@ pub(super) struct ReadContext {
     pub(super) notifications: NotificationsProducer,
     /// Shared client state (exit code, closed flag, stderr tail).
     pub(super) state: Arc<Mutex<SharedState>>,
+    /// The lifecycle observer updated with the observed exit.
+    pub(super) process: ProcessMonitor,
     /// Signalled when the captured stderr stream has fully drained.
     pub(super) stderr_done: Arc<Notify>,
 }
@@ -82,7 +85,7 @@ pub(super) async fn read_loop(
     // child-lock check on Windows; retrying without holding the lock closes
     // that gap. The bound only guards a runtime that closed stdout but has
     // not exited (or a close ladder currently holding the child lock).
-    record_exit_after_eof(&ctx.child, &ctx.state).await;
+    record_exit_after_eof(&ctx.child, &ctx.process).await;
     // Mark closed and drain in one state-lock critical section
     // (`fail_all_pending` sets the flag itself): a request that observed
     // not-closed and registered is covered by this drain, and one that
@@ -112,26 +115,27 @@ pub(super) async fn read_loop(
 /// A single non-blocking attempt therefore intermittently loses the exit code.
 /// This bounded poll keeps the EOF path responsive while making the diagnostic
 /// reliable; the close ladder records the same state when it owns the reaping.
-async fn record_exit_after_eof(
-    child: &Weak<tokio::sync::Mutex<Child>>,
-    state: &Arc<Mutex<SharedState>>,
-) {
+async fn record_exit_after_eof(child: &Weak<tokio::sync::Mutex<Child>>, process: &ProcessMonitor) {
     const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
     let deadline = Instant::now() + TASK_JOIN_GRACE;
     loop {
-        if lock(state).exit_code.is_some() {
+        if !process.status().is_running() {
             return;
         }
         if let Some(child) = child.upgrade() {
             if let Ok(mut guard) = child.try_lock() {
                 if let Ok(Some(status)) = guard.try_wait() {
-                    lock(state).exit_code = status.code();
+                    process.mark_exit(status.code());
                     return;
                 }
             }
         }
         if Instant::now() >= deadline {
+            // The runtime closed stdout and is no longer usable as a protocol
+            // peer, even if the child did not become waitable within the
+            // grace. Record the terminal state so exit waiters resolve.
+            process.mark_exit(None);
             return;
         }
         tokio::time::sleep(POLL_INTERVAL).await;
@@ -220,11 +224,12 @@ async fn dispatch_frame(
 /// not after (unlike a plain `read_until` + truncate, which would buffer the
 /// whole unterminated line first).
 pub(super) async fn stderr_loop(
-    stderr: ChildStderr,
+    stderr_pipe: ChildStderr,
     state: Arc<Mutex<SharedState>>,
     stderr_done: Arc<Notify>,
+    stderr_producer: StderrProducer,
 ) {
-    let mut reader = BufReader::new(stderr);
+    let mut reader = BufReader::new(stderr_pipe);
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -234,10 +239,16 @@ pub(super) async fn stderr_loop(
                 let text = String::from_utf8_lossy(&line);
                 let text = text.trim_end(); // strips the newline and trailing whitespace
                 if !text.is_empty() {
-                    let mut st = lock(&state);
-                    st.stderr_tail.push_back(text.to_string());
-                    while st.stderr_tail.len() > STDERR_TAIL_LIMIT {
-                        st.stderr_tail.pop_front();
+                    let text = text.to_string();
+                    {
+                        let mut st = lock(&state);
+                        st.stderr_tail.push_back(text.clone());
+                        while st.stderr_tail.len() > STDERR_TAIL_LIMIT {
+                            st.stderr_tail.pop_front();
+                        }
+                    }
+                    if let Some(sender) = &*lock(&stderr_producer) {
+                        let _ = sender.send(text);
                     }
                 }
             }
@@ -247,6 +258,9 @@ pub(super) async fn stderr_loop(
             }
         }
     }
+    // Close the live stream with the capture. Subscribers see the channel
+    // close and surface TransportClosed with the process diagnostics.
+    *lock(&stderr_producer) = None;
     // Signal the read loop (if it is on the EOF path) that the captured
     // stderr stream has fully drained, so the EOF error can embed the
     // complete tail. `notify_one` stores a permit, so the signal is not

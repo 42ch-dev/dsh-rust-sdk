@@ -15,19 +15,21 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::error::Error;
+use crate::platform::ProcessGuard;
 use crate::protocol::{
-    ContentBlock, InitializeParams, InitializeResult, SessionPromptParams, SessionPromptResult,
-    SessionResumeParams, SessionWorkingDirectoryParams, SessionWorkingDirectoryResult,
-    SessionWorkingDirectorySetParams,
+    ContentBlock, InitializeParams, InitializeResult, ServerInfo, SessionPromptParams,
+    SessionPromptResult, SessionResumeParams, SessionWorkingDirectoryParams,
+    SessionWorkingDirectoryResult, SessionWorkingDirectorySetParams,
 };
 use crate::transport::{write_frame, JsonRpcLineTransport};
 
+use super::process::ProcessMonitor;
 use super::read_loop::{read_loop, stderr_loop, ReadContext};
 use super::session_tree::ParentMap;
 use super::subscription::NotificationSubscription;
 use super::{
     closed_error, lock, try_register_pending, NotificationsProducer, PendingRequests, SharedState,
-    DEFAULT_BROADCAST_CAPACITY,
+    StderrProducer, DEFAULT_BROADCAST_CAPACITY,
 };
 
 /// The environment keys the crate MUST never write into the child
@@ -127,6 +129,15 @@ pub struct HarnessClient {
     pub(super) parent_map: Arc<Mutex<ParentMap>>,
     /// Shared client state (exit code, closed flag, stderr tail).
     pub(super) state: Arc<Mutex<SharedState>>,
+    /// Lock-free process-status and stderr observer, safe to retain after the
+    /// client closes or is dropped.
+    pub(super) process: ProcessMonitor,
+    /// Process-tree ownership for the lifetime of the child: a Unix process
+    /// group or a Windows kill-on-close Job Object.
+    pub(super) process_guard: Option<ProcessGuard>,
+    /// Live stderr producer; dropped on every teardown path so subscribers
+    /// observe the stream closing.
+    pub(super) stderr: StderrProducer,
     /// Shared notification broadcast producer; `None` (inside the inner
     /// `Option`) after close or read-loop EOF, which closes the channel and
     /// resolves any parked `NotificationSubscription::recv()` with
@@ -199,6 +210,10 @@ impl HarnessClient {
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
+        // Make the runtime its own process-group leader so close can signal
+        // the tree, not only the direct child.
+        #[cfg(unix)]
+        command.process_group(0);
         // A GUI/desktop host must not get a console flash from the runtime
         // child. The runtime is a console-subsystem child; `CREATE_NO_WINDOW`
         // suppresses its console window while its piped stdio stays available.
@@ -212,6 +227,22 @@ impl HarnessClient {
             Ok(child) => child,
             Err(err) => return Err(Error::Io(err)),
         };
+        let pid = match child.id() {
+            Some(pid) => pid,
+            None => {
+                let _ = child.start_kill();
+                return Err(Error::Io(std::io::Error::other(
+                    "spawned runtime has no process id; it exited before containment could be applied",
+                )));
+            }
+        };
+        let process_guard = match ProcessGuard::attach(&child) {
+            Ok(guard) => guard,
+            Err(err) => {
+                let _ = child.start_kill();
+                return Err(err);
+            }
+        };
         let stdin = child
             .stdin
             .take()
@@ -220,7 +251,7 @@ impl HarnessClient {
             .stdout
             .take()
             .expect("stdout was piped; take cannot fail");
-        let stderr = child
+        let stderr_pipe = child
             .stderr
             .take()
             .expect("stderr was piped; take cannot fail");
@@ -229,6 +260,9 @@ impl HarnessClient {
         let parent_map = Arc::new(Mutex::new(ParentMap::new()));
         let state = Arc::new(Mutex::new(SharedState::default()));
         let (notifications, _) = broadcast::channel(broadcast_capacity.max(1));
+        let (stderr_tx, _) = broadcast::channel(DEFAULT_BROADCAST_CAPACITY.max(1));
+        let stderr_producer: StderrProducer = Arc::new(Mutex::new(Some(stderr_tx)));
+        let process = ProcessMonitor::new(pid, Arc::clone(&state), Arc::clone(&stderr_producer));
         // The original `Sender` lives inside a shared `NotificationsProducer`
         // (an `Arc<Mutex<Option<Sender>>>`) so every teardown path — the read
         // loop's EOF tail, `close()`, and `Drop` — can drop it by setting the
@@ -251,6 +285,7 @@ impl HarnessClient {
             parent_map: Arc::clone(&parent_map),
             notifications: Arc::clone(&notifications),
             state: Arc::clone(&state),
+            process: process.clone(),
             stderr_done: Arc::clone(&stderr_done),
         };
         let read_task = tokio::spawn(async move {
@@ -259,8 +294,10 @@ impl HarnessClient {
         });
 
         let stderr_state = Arc::clone(&state);
-        let stderr_task =
-            tokio::spawn(async move { stderr_loop(stderr, stderr_state, stderr_done).await });
+        let stderr_producer_task = Arc::clone(&stderr_producer);
+        let stderr_task = tokio::spawn(async move {
+            stderr_loop(stderr_pipe, stderr_state, stderr_done, stderr_producer_task).await
+        });
 
         Ok(Self {
             child: Some(child_shared),
@@ -268,11 +305,37 @@ impl HarnessClient {
             pending,
             parent_map,
             state,
+            process,
+            process_guard: Some(process_guard),
+            stderr: stderr_producer,
             notifications,
             read_task: Some(read_task),
             stderr_task: Some(stderr_task),
             timeouts,
         })
+    }
+
+    /// A cloneable observer for the runtime child's process lifecycle and
+    /// stderr.
+    ///
+    /// The observer does not hold this client's lock and remains usable after
+    /// [`HarnessClient::close`] or after the client is dropped: it reports the
+    /// final exit status and the retained stderr tail. Use it for PID/status
+    /// display, exit notifications, and live stderr.
+    #[must_use]
+    pub fn process_monitor(&self) -> ProcessMonitor {
+        self.process.clone()
+    }
+
+    /// The server identity returned by the most recent successful
+    /// [`HarnessClient::initialize`].
+    ///
+    /// The value is retained so a caller can inspect the selected runtime's
+    /// `serverInfo` (name/version) after startup. `None` before a successful
+    /// handshake.
+    #[must_use]
+    pub fn server_info(&self) -> Option<ServerInfo> {
+        lock(&self.state).server_info.clone()
     }
 
     /// Send one JSON-RPC request and await its result.
@@ -308,15 +371,14 @@ impl HarnessClient {
             if st.closed {
                 return Err(closed_error(&st, "DeepSeek Harness runtime is not running"));
             }
-            if st.exit_code.is_some() {
+            if st.exit_code.is_some() || !st.process_status.is_running() {
                 return Err(closed_error(&st, "DeepSeek Harness runtime is not running"));
             }
         }
         if let Some(child) = &self.child {
             let mut guard = child.lock().await;
             if let Some(status) = guard.try_wait()? {
-                let code = status.code();
-                lock(&self.state).exit_code = code;
+                self.process.mark_exit(status.code());
                 return Err(closed_error(
                     &lock(&self.state),
                     "DeepSeek Harness runtime is not running",
@@ -328,11 +390,12 @@ impl HarnessClient {
         let (tx, rx) = oneshot::channel();
         // Register before writing so a response that races the write is not
         // dropped as an unknown id (reference parity). The insert is paired
-        // with a closed-flag re-check under the state lock (same lock order
+        // with a terminal-state re-check under the state lock (same lock order
         // as the read loop's EOF drain), so a runtime death between the
         // fast-fail check above and this insert cannot strand the request:
         // either the insert lands before the drain (covered by it) or the
-        // drain ran first and the check here fails fast.
+        // drain ran first and the check here fails fast. The process-status
+        // side covers exits recorded without a code.
         if let Some(err) = try_register_pending(&self.pending, &self.state, id.clone(), tx) {
             return Err(err);
         }
@@ -484,6 +547,7 @@ impl HarnessClient {
                 ),
             });
         }
+        lock(&self.state).server_info = Some(init.server_info.clone());
         Ok(init)
     }
 
@@ -629,12 +693,18 @@ mod tests {
     /// client aborts no background tasks — but the `Drop` tail still takes the
     /// notification producer.
     fn client_with_notifications(notifications: NotificationsProducer) -> HarnessClient {
+        let state = Arc::new(Mutex::new(SharedState::default()));
+        let stderr: StderrProducer = Arc::new(Mutex::new(None));
+        let process = ProcessMonitor::new(0, Arc::clone(&state), Arc::clone(&stderr));
         HarnessClient {
             child: None,
             stdin: None,
             pending: Arc::new(Mutex::new(HashMap::new())),
             parent_map: Arc::new(Mutex::new(ParentMap::new())),
-            state: Arc::new(Mutex::new(SharedState::default())),
+            state,
+            process,
+            process_guard: None,
+            stderr,
             notifications,
             read_task: None,
             stderr_task: None,

@@ -69,6 +69,15 @@ async fn initialize_happy_path_returns_server_info() {
         Some("deepseek-harness-sdk-runtime")
     );
     assert_eq!(result.server_info.version.as_deref(), Some("0.0.1"));
+    let retained = rt
+        .client
+        .server_info()
+        .expect("the successful handshake must retain serverInfo");
+    assert_eq!(
+        retained.name.as_deref(),
+        Some("deepseek-harness-sdk-runtime")
+    );
+    assert_eq!(retained.version.as_deref(), Some("0.0.1"));
 
     rt.client.close().await.expect("clean close");
 }

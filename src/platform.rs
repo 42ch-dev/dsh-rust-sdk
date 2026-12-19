@@ -1,7 +1,15 @@
 //! Platform-specific launch policy shared by the high- and low-level
 //! launch paths.
+//!
+//! It also owns runtime process containment: every Unix runtime is launched
+//! as its own process group (so a close can signal the tree, not only the
+//! direct child), and every Windows runtime is assigned to a Job Object with
+//! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
 
+use std::io;
 use std::path::Path;
+
+use tokio::process::Child;
 
 use crate::error::Error;
 
@@ -74,6 +82,114 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The creation flags applied to every Windows runtime spawn.
 #[cfg(windows)]
 pub(crate) const RUNTIME_CREATION_FLAGS: u32 = CREATE_NO_WINDOW;
+
+/// Containment for the runtime process tree.
+///
+/// Unix: the child is a process-group leader (the spawn sets
+/// `process_group(0)`), and close signal the group. Windows: the child and
+/// its descendants are assigned to a Job Object with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; dropping the guard terminates the
+/// whole tree. Dropping the guard also de-arms containment on both platforms,
+/// so a normal close always ends with the runtime tree gone.
+#[derive(Debug)]
+#[cfg(unix)]
+pub(crate) struct ProcessGuard {
+    pgid: u32,
+}
+
+/// Windows Job Object ownership for the runtime process tree.
+#[derive(Debug)]
+#[cfg(windows)]
+pub(crate) struct ProcessGuard {
+    job: Option<win32job::Job>,
+}
+
+impl ProcessGuard {
+    /// Take ownership of a freshly spawned runtime child.
+    ///
+    /// On Unix this records the process-group id established by the spawn.
+    /// On Windows it creates a kill-on-close Job Object and assigns the child
+    /// to it. A Windows assignment failure is returned to the caller; the
+    /// caller must kill the child it has already spawned.
+    pub(crate) fn attach(child: &Child) -> Result<Self, Error> {
+        let pid = child.id().ok_or_else(|| {
+            Error::Io(io::Error::other(
+                "spawned runtime has no process id; it exited before containment could be applied",
+            ))
+        })?;
+
+        #[cfg(windows)]
+        let _ = pid;
+
+        #[cfg(unix)]
+        {
+            Ok(Self { pgid: pid })
+        }
+
+        #[cfg(windows)]
+        {
+            use win32job::{ExtendedLimitInfo, Job};
+
+            let mut limits = ExtendedLimitInfo::new();
+            limits.limit_kill_on_job_close();
+            let job = Job::create_with_limit_info(&limits)
+                .map_err(|err| Error::Io(io::Error::other(err)))?;
+            let handle = child.raw_handle().ok_or_else(|| {
+                Error::Io(io::Error::other(
+                    "spawned runtime has no process handle; it exited before containment could be applied",
+                ))
+            })?;
+            job.assign_process(handle as isize)
+                .map_err(|err| Error::Io(io::Error::other(err)))?;
+            Ok(Self { job: Some(job) })
+        }
+    }
+
+    /// Force-terminate the whole runtime tree (SIGKILL on Unix; closing the
+    /// Windows job handle, which kills every associated process).
+    pub(crate) fn terminate(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            self.signal(nix::sys::signal::Signal::SIGKILL)
+        }
+
+        #[cfg(windows)]
+        {
+            // Closing the last handle to a kill-on-close job terminates every
+            // associated process. The caller still waits for the direct child.
+            self.job.take();
+            Ok(())
+        }
+    }
+
+    /// Send SIGTERM to the Unix process group. Windows has no catchable
+    /// SIGTERM tier; the close ladder force-terminates after its EOF grace.
+    #[cfg(unix)]
+    pub(crate) fn graceful(&mut self) -> io::Result<()> {
+        self.signal(nix::sys::signal::Signal::SIGTERM)
+    }
+
+    #[cfg(unix)]
+    fn signal(&self, signal: nix::sys::signal::Signal) -> io::Result<()> {
+        use nix::errno::Errno;
+        use nix::sys::signal::killpg;
+        use nix::unistd::Pid;
+
+        match killpg(Pid::from_raw(self.pgid as i32), signal) {
+            Ok(()) | Err(Errno::ESRCH) => Ok(()),
+            Err(err) => Err(io::Error::from_raw_os_error(err as i32)),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ProcessGuard {
+    fn drop(&mut self) {
+        // The direct child is also killed on drop, but descendants in the
+        // runtime's process group must not outlive the client.
+        let _ = self.terminate();
+    }
+}
 
 #[cfg(all(test, windows))]
 mod tests {

@@ -65,6 +65,22 @@
 //! `CREATE_NO_WINDOW`, and the close ladder force-terminates it after the EOF
 //! grace instead of sending SIGTERM (see [`HarnessClient::close`]).
 //!
+//! # Process lifecycle
+//!
+//! Every runtime is contained: Unix children lead their own process group and
+//! Windows children belong to a kill-on-close Job Object, so close and drop
+//! reach descendants as well as the direct child. [`ProcessMonitor`], obtained
+//! from [`HarnessClient::process_monitor`] or
+//! [`DeepSeekHarness::process_monitor`], is a cloneable lock-free observer of
+//! the pid, running/exit state, exit wait, retained stderr tail, and live
+//! stderr. [`ClosePolicy::Forced`] through `close_with` stops the runtime tree
+//! immediately; `close` remains the graceful ladder. The startup
+//! `serverInfo` is retained by `server_info` on both client layers.
+//!
+//! The crate still owns a headless SDK-profile runtime. Attaching to a DSH
+//! desktop/web application the user already runs is separate future work; see
+//! the repository `ARCHITECTURE.md`.
+//!
 //! # Deliberate divergences
 //!
 //! The divergences below are deliberate and documented (wire spec §7); a
@@ -107,7 +123,10 @@ pub mod runtime;
 pub mod transport;
 
 pub use api::{extract_finish_reason, DeepSeekHarness, Input, RunResult, Session};
-pub use client::{ClientTimeouts, HarnessClient, LaunchSpec, NotificationSubscription};
+pub use client::{
+    ClientTimeouts, ClosePolicy, HarnessClient, LaunchSpec, NotificationSubscription, ProcessExit,
+    ProcessMonitor, ProcessStatus, StderrSubscription,
+};
 pub use error::Error;
 pub use protocol::{
     ContentBlock, Dimensions, FileAttachmentRef, ImageAttachmentRef, IncomingFrame,
