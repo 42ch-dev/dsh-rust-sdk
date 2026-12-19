@@ -129,8 +129,8 @@ pub struct HarnessClient {
     pub(super) parent_map: Arc<Mutex<ParentMap>>,
     /// Shared client state (exit code, closed flag, stderr tail).
     pub(super) state: Arc<Mutex<SharedState>>,
-    /// Lock-free process-status and stderr observer, safe to retain after the
-    /// client closes or is dropped.
+    /// Process-status and stderr observer that does not hold the client lock,
+    /// safe to retain after the client closes or is dropped.
     pub(super) process: ProcessMonitor,
     /// Process-tree ownership for the lifetime of the child: a Unix process
     /// group or a Windows kill-on-close Job Object.

@@ -71,7 +71,7 @@
 //! Windows children belong to a kill-on-close Job Object, so close and drop
 //! reach descendants as well as the direct child. [`ProcessMonitor`], obtained
 //! from [`HarnessClient::process_monitor`] or
-//! [`DeepSeekHarness::process_monitor`], is a cloneable lock-free observer of
+//! [`DeepSeekHarness::process_monitor`], is a cloneable observer that does not hold the client lock: it reports
 //! the pid, running/exit state, exit wait, retained stderr tail, and live
 //! stderr. [`ClosePolicy::Forced`] through `close_with` stops the runtime tree
 //! immediately; `close` remains the graceful ladder. The startup
@@ -79,7 +79,7 @@
 //!
 //! The crate still owns a headless SDK-profile runtime. Attaching to a DSH
 //! desktop/web application the user already runs is separate future work; see
-//! the repository `ARCHITECTURE.md`.
+//! `.agents/specs/architecture/overview.md`.
 //!
 //! # Deliberate divergences
 //!

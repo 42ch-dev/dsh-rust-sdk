@@ -1,13 +1,12 @@
-# Architecture
+# Specs: architecture overview
 
-This document is the map of the crate: what exists today, how a host owns a
-runtime, and what the future **attach to a running DSH** path must add. Normative
-API details for the process layer are in
-[`.mstar/specs/dsh-runtime-process-lifecycle.md`](.mstar/specs/dsh-runtime-process-lifecycle.md);
-the wire contract is in
-[`.mstar/specs/dsh-sdk-wire-parity-surface.md`](.mstar/specs/dsh-sdk-wire-parity-surface.md).
+## Scope
 
-## What this crate is — and is not
+The map of the crate: what exists today, how a host owns a runtime, and what the future **attach to a running DSH** path must add. It leaves the normative details to the sibling specs: the process layer in [`../runtime/dsh-runtime-process-lifecycle.md`](../runtime/dsh-runtime-process-lifecycle.md), the launch/home contract in [`../runtime/dsh-runtime-launch-contract.md`](../runtime/dsh-runtime-launch-contract.md), and the wire contract in [`../api/dsh-sdk-wire-parity-surface.md`](../api/dsh-sdk-wire-parity-surface.md).
+
+## Current state
+
+### What this crate is — and is not
 
 `deepseek-harness-sdk` is a Rust client for the **SDK runtime**: a `dsh` CLI
 process booted under a named profile that speaks newline-delimited JSON-RPC 2.0
@@ -29,7 +28,7 @@ Two product modes are therefore separate:
 The crate's bring-your-own rule is part of this separation: this repository
 never downloads, bundles, installs, or discovers a runtime.
 
-## Current architecture
+### Current architecture
 
 ```
 application / supervisor
@@ -87,7 +86,7 @@ joined, so a descendant holding a pipe cannot delay teardown.
 
 ### Lifecycle observation
 
-`ProcessMonitor` is a cloneable, lock-free observer obtained from either layer.
+`ProcessMonitor` is a cloneable observer that does not hold the client lock, obtained from either layer.
 It exposes:
 
 - `pid()`, `status()`, `is_running()`;
@@ -138,7 +137,7 @@ in-flight work.
 The crate contains no `unsafe` code. Windows Job ownership is provided by the
 safe `win32job` wrapper behind a target-specific dependency.
 
-## Future: attach to a DSH the user already runs
+### Future: attach to a DSH the user already runs
 
 This is deliberately not implemented in the current runtime client. The SDK
 stdio protocol lacks the operations the user-facing application needs, and the
@@ -172,7 +171,7 @@ The attach work requires an upstream DSH application API contract, loopback
 security review, and a session-cancel/approval design. None of those is a
 current public API of this crate, and none should be inferred from it.
 
-## Deliberate limits
+### Deliberate limits
 
 - No runtime installation, discovery, download, or bundling.
 - No mid-turn cancellation RPC; forced close is process-level, not turn-level.
@@ -184,7 +183,7 @@ current public API of this crate, and none should be inferred from it.
 - No automatic restart supervisor; a host can use `ProcessMonitor` to observe
   exit and start a new harness.
 
-## Using the crate from another Rust application
+### Using the crate from another Rust application
 
 Depend on the crate (a git revision or release) and keep the client on a
 dedicated runtime thread or Tokio runtime. The UI/audio path should receive
@@ -197,5 +196,23 @@ client. A typical supervisor uses:
 - `Session::run` (or the low-level client) for a turn;
 - `DeepSeekHarness::close_with(ClosePolicy::Forced)` for an immediate stop.
 
-The repository's `vn-code` companion application is the worked consumer of
-this shape.
+The external `vn-code` companion application is a worked consumer of this
+shape.
+
+## Invariants
+
+- The crate speaks the SDK stdio JSON-RPC 2.0 protocol and owns its headless SDK-profile runtime; it does not speak the DSH desktop/web application API or attach to an already-running DSH.
+- The crate never downloads, bundles, installs, discovers, or vendors a runtime; runtime acquisition stays bring-your-own.
+- The crate contains no `unsafe` code; Windows Job ownership stays behind the safe `win32job` wrapper.
+- Every spawned runtime is contained in a Unix process group or a Windows kill-on-close Job Object.
+- The wire surface is the six sent request methods and four modeled notifications recorded in the wire spec; there is no mid-turn cancellation RPC, no settings/plugin/approval surface, and no restart supervisor.
+
+## Where it lives
+
+- Implementation: `src/lib.rs`, `src/api.rs`, `src/runtime.rs`, `src/platform.rs`, `src/client/`, `src/protocol.rs`, `src/transport.rs`.
+- Specs: [`../runtime/dsh-runtime-launch-contract.md`](../runtime/dsh-runtime-launch-contract.md), [`../api/dsh-sdk-wire-parity-surface.md`](../api/dsh-sdk-wire-parity-surface.md), [`../runtime/dsh-runtime-process-lifecycle.md`](../runtime/dsh-runtime-process-lifecycle.md).
+- Tests: `tests/` integration suite and `tests/fixtures/`.
+
+## Change obligations
+
+Any change to the crate map, process ownership, the protocol surface, platform behavior, or the attached-DSH boundary MUST update this spec in the same change.

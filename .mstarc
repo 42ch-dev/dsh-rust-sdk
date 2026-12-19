@@ -1,0 +1,6 @@
+; Morning Star harness layout for this repository.
+; The harness root is fixed at .mstar/ — only the tracked corpus layout is declared.
+[config]
+knowledge_dir=.agents/knowledge
+specs_dir=.agents/specs
+adr_dir=.agents/adr

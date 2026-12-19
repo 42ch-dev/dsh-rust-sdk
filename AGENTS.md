@@ -8,14 +8,14 @@ Rust SDK for DSH (DeepSeek Harness). Builds with Cargo (`cargo build` / `cargo t
 
 1. Current user instruction
 2. This file (repo-level durable constraints only)
-3. `.mstar/AGENTS.md` (Morning Star harness subtree contract — SSOT for plans, status, residuals, QC/QA gates)
+3. `.agents/AGENTS.md` (shared engineering corpus conventions: knowledge, specs, ADRs)
 4. `mstar-*` skills (harness process rules; `mstar-harness-core` is the entry)
 
 ## Boundaries
 
 - Rust SDK only — no unrelated languages/toolchains in this repo.
-- Public API must be `rustdoc`-documented; breaking changes require a spec/ADR in `.mstar/specs/`.
-- Keep `docs/` for human-facing docs; plans and specs belong in `.mstar/` (see `.mstar/AGENTS.md`).
+- Public API must be `rustdoc`-documented; breaking changes require a spec/ADR in `.agents/specs/` or `.agents/adr/` (see `.agents/AGENTS.md`).
+- Keep `docs/` for human-facing docs; specs (`.agents/specs/`), ADRs (`.agents/adr/`), and knowledge (`.agents/knowledge/`) belong in the tracked corpus; process rows belong in `.mstar/` (see `.agents/AGENTS.md`).
 
 ## Build & Test (interface)
 
@@ -28,8 +28,8 @@ Rust SDK for DSH (DeepSeek Harness). Builds with Cargo (`cargo build` / `cargo t
 ## Git & Branch Policy
 
 - Default working style: feature branches off `main` + PR; no direct pushes to `main` (repo rule "Changes must be made through a pull request"). Small doc/toolchain chores may go direct on owner instruction.
-- Branch/worktree alignment and QC checkout rules: `mstar-branch-worktree` skill; status/residual SSOT: `status.json` (see `.mstar/AGENTS.md`).
-- Never commit `status.json`, `plans/`, `iterations/`, `sdd/`, `notes.json`, or the `projects/` project layer (process-local, gitignored). The roadmap SSOT is the `_default` project roadmap under that layer; the former root `roadmap.md` is legacy and has been merged into it. Cross-clone durable roadmap content belongs in `.mstar/knowledge/` or this file.
+- Branch/worktree alignment and QC checkout rules: `mstar-branch-worktree` skill; execution state SSOT: `.mstar/store.db` (see `.agents/AGENTS.md`).
+- Never commit `store.db`, `plans/`, `iterations/`, `sdd/`, `workflows/`, `notes/`, or other `.mstar/` process artifacts (process-local, gitignored). Cross-clone durable content belongs in `.agents/knowledge/`, `.agents/specs/`, `.agents/adr/`, or this file.
 
 ## Changelog fragments (release discipline)
 

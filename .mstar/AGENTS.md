@@ -17,8 +17,9 @@ Harness-subtree contract for this repository. Full rules live in the `mstar-*` s
 | `{PLAN_DIR}` | `.mstar/plans/` | no (process-local) |
 | `{SDD_DIR}` | `.mstar/sdd/<plan-id>/` | no (runtime scratch + review bundles) |
 | `{ITERATION_DIR}` | `.mstar/iterations/` | no (process-local) |
-| `{KNOWLEDGE_DIR}` | `.mstar/knowledge/` | yes (results) |
-| `{SPECS_DIR}` | `.mstar/specs/` (default; fallback `docs/specs/`, root `specs/`) | yes (results) |
+| `{KNOWLEDGE_DIR}` | `.agents/knowledge/` | yes (results) |
+| `{SPECS_DIR}` | `.agents/specs/` | yes (results) |
+| `{ADR_DIR}` | `.agents/adr/` | yes (results) |
 | `{WORKFLOW_DIR}` | `.mstar/workflows/` | no (process-local) |
 | `{PROJECT_DIR}` | `.mstar/projects/` | no (process-local) |
 | `{HARNESS_DIR}/store.db` | ACTIVE execution authority (root register, workflow/plan rows) + issue/catalog/roadmap/milestone store | no (process-local) |
@@ -30,7 +31,8 @@ Resolution rules (find-first, never above workspace root) and the empty-dir rule
 | Area | Content |
 |------|---------|
 | `docs/` | Human docs: installation, contribution |
-| `{SPECS_DIR}` | Frozen specs / ADRs |
+| `{SPECS_DIR}` | Current-state specs (`<class>/<topic>.md`; `README.md` indexes them) |
+| `{ADR_DIR}` | Decision records (`{bucket}/{class}/yyyy-mm-dd-topic.md`) |
 | `{ITERATION_DIR}` | Iteration packages (compass + guides/specs) |
 | `{KNOWLEDGE_DIR}` | Implementation SSOT, reusable design |
 | `{PLAN_DIR}/` | Main plans, durable gate summaries, optional residual prose |
@@ -60,7 +62,7 @@ QC/QA raw process reports go to `{SDD_DIR}/review/` (gitignored), **not** `docs/
 
 Principle: **process stays local, results are shared.**
 
-- Tracked: `AGENTS.md` (this file), `knowledge/**`, `specs/**`.
+- Tracked: `.agents/AGENTS.md`, `.agents/knowledge/**`, `.agents/specs/**`, `.agents/adr/**`.
 - Gitignored (process-local): `store.db`, `plans/`, `iterations/`, `sdd/`, `workflows/`, `projects/`, `archived/`, and the retired migration sources `status.json` / `workflows/<id>/snapshot.json`.
 - Cross-clone handoff happens via knowledge + specs + this file + root `AGENTS.md` — never by committing `status.json`, `plans/`, or `store.db`.
 - Default working style: feature branches (see root `AGENTS.md`); branch/worktree/QC-checkout alignment: `mstar-branch-worktree` skill.

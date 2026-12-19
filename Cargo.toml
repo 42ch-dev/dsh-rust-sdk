@@ -22,7 +22,7 @@ include = [
     "/README.md",
     "/README.zh.md",
     "/README.i18n.yaml",
-    "/ARCHITECTURE.md",
+    "/.agents/specs/**",
     "/LICENSE",
 ]
 

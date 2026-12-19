@@ -28,8 +28,8 @@ The v0.1 crate shipped a launch/configuration contract upstream had already repl
 
 The re-alignment was frozen in two repo-level specs that are now the contract SSOT:
 
-- `.mstar/specs/dsh-runtime-launch-contract.md` — launch grammar, `DSH_HOME` resolution, child environment, removal list, `Config` / `RunResult` surface, error semantics.
-- `.mstar/specs/dsh-sdk-wire-parity-surface.md` — wire surface, block vocabulary, parity tables, documented divergences.
+- `.agents/specs/runtime/dsh-runtime-launch-contract.md` — launch grammar, `DSH_HOME` resolution, child environment, removal list, `Config` / `RunResult` surface, error semantics.
+- `.agents/specs/api/dsh-sdk-wire-parity-surface.md` — wire surface, block vocabulary, parity tables, documented divergences.
 
 This document captures the reusable discipline only; the specs own the facts.
 

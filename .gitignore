@@ -26,15 +26,6 @@ target
 # Local tooling scratch (omp video-agent plugin root)
 .video_agent/
 
-# Morning Star harness (.mstar/)
-# Principle: process stays local; results are shared with the team.
-# Default-ignore everything under .mstar/, then re-include the tracked results.
-.mstar/**
-!.mstar/AGENTS.md
-# roadmap.md intentionally local (owner decision 2026-08-16): tracked copy removed from index
-!.mstar/knowledge/
-!.mstar/knowledge/**
-!.mstar/specs/
-!.mstar/specs/**
-# .mstarc — repo-local harness config (may declare [config] harness_dir=<name>)
-.mstarc
+# Morning Star harness: the process root stays local.
+# Tracked results live under .agents/ (knowledge, specs, adr).
+.mstar/
