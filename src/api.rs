@@ -166,10 +166,12 @@ impl DeepSeekHarness {
     ///
     /// Exposes `serverInfo.name` and `serverInfo.version` from the runtime
     /// (for diagnostics and compatibility reporting). The handshake always
-    /// verifies the protocol-required name before `start` returns.
+    /// verifies the protocol-required name before `start` returns. Returns an
+    /// owned snapshot, matching the owned return of
+    /// [`HarnessClient::server_info`].
     #[must_use]
-    pub fn server_info(&self) -> &ServerInfo {
-        &self.server_info
+    pub fn server_info(&self) -> ServerInfo {
+        self.server_info.clone()
     }
 
     /// The resolved absolute harness home this instance was launched with
