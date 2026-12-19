@@ -227,13 +227,16 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Register a pending request, failing fast when the client closed or died
 /// since the caller's fast-fail check.
 ///
-/// The closed-flag check and the insert are one state-lock critical section
+/// The terminal-state check and the insert are one state-lock critical section
 /// (state → pending, the same order as the read loop's EOF drain in
 /// [`fail_all_pending`]), so a drain that happened between the caller's
 /// check and this call cannot strand the request: either the insert lands
 /// before the drain (covered by it) or the drain ran first and the check
-/// here observes the closed flag and fails fast. Returns `None` when
-/// registered, or the transport-closed error to fail fast with.
+/// here observes the closed flag or a terminal process status and fails fast.
+/// The process-status predicate matches the request fast-fail: an exit
+/// observed with no code (signal, unobserved, or EOF-deadline) is still
+/// terminal. Returns `None` when registered, or the transport-closed error to
+/// fail fast with.
 fn try_register_pending(
     pending: &PendingMap,
     state: &Mutex<SharedState>,
@@ -241,7 +244,7 @@ fn try_register_pending(
     tx: oneshot::Sender<Result<Value, Error>>,
 ) -> Option<Error> {
     let st = lock(state);
-    if st.closed || st.exit_code.is_some() {
+    if st.closed || st.exit_code.is_some() || !st.process_status.is_running() {
         return Some(closed_error(&st, "DeepSeek Harness runtime is not running"));
     }
     lock(pending).insert(id, tx);
@@ -372,6 +375,36 @@ mod tests {
         assert!(
             rx.try_recv().is_err(),
             "the sender was dropped unresolved — the request failed fast instead of waiting"
+        );
+    }
+
+    #[test]
+    fn request_insert_after_terminal_process_status_fails_fast() {
+        // A terminal transition can have no exit code (a signal exit, an
+        // unobserved exit, or the EOF-deadline mark). The request fast-fail
+        // already treats that status as dead; the registration re-check must
+        // use the same predicate or a request can insert into the pending map
+        // after the runtime is gone.
+        let pending: PendingRequests = Arc::new(Mutex::new(HashMap::new()));
+        let state = Arc::new(Mutex::new(SharedState {
+            process_status: ProcessStatus::Exited(ProcessExit {
+                code: None,
+                success: false,
+            }),
+            ..SharedState::default()
+        }));
+
+        let (tx, mut rx) = oneshot::channel();
+        let err = try_register_pending(&pending, &state, "late".to_string(), tx)
+            .expect("a terminal process status must fail registration fast");
+        assert!(matches!(err, Error::TransportClosed(_)));
+        assert!(
+            lock(&pending).is_empty(),
+            "a terminal status must not leave a waiter in the pending map"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "the sender must be dropped unresolved by a failed registration"
         );
     }
 

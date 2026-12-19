@@ -390,11 +390,12 @@ impl HarnessClient {
         let (tx, rx) = oneshot::channel();
         // Register before writing so a response that races the write is not
         // dropped as an unknown id (reference parity). The insert is paired
-        // with a closed-flag re-check under the state lock (same lock order
+        // with a terminal-state re-check under the state lock (same lock order
         // as the read loop's EOF drain), so a runtime death between the
         // fast-fail check above and this insert cannot strand the request:
         // either the insert lands before the drain (covered by it) or the
-        // drain ran first and the check here fails fast.
+        // drain ran first and the check here fails fast. The process-status
+        // side covers exits recorded without a code.
         if let Some(err) = try_register_pending(&self.pending, &self.state, id.clone(), tx) {
             return Err(err);
         }

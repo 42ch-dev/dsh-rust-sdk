@@ -133,6 +133,37 @@ async fn forced_close_terminates_the_runtime_process_tree() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_sigterm_escalation_is_not_reported_as_clean_success() {
+    // A runtime that ignores stdin EOF and catches SIGTERM by exiting 0 is
+    // still an escalated, forced termination: the close ladder has already
+    // passed the cooperative deadline, so its exit must not read as success.
+    let spec = LaunchSpec {
+        program: PathBuf::from("/bin/sh"),
+        args: vec![
+            OsString::from("-c"),
+            OsString::from("trap 'exit 0' TERM; while :; do sleep 1; done"),
+        ],
+        envs: HashMap::new(),
+        cwd: None,
+    };
+    let mut client = HarnessClient::spawn(spec, test_timeouts()).expect("spawn shell runtime");
+    let monitor = client.process_monitor();
+
+    client
+        .close()
+        .await
+        .expect("graceful close escalates and reaps the shell");
+
+    let exit = monitor.wait_for_exit().await.expect("exit is published");
+    assert_eq!(exit.code, Some(0), "the shell fixture exits with code 0");
+    assert!(
+        !exit.success,
+        "an exit after the EOF grace was escalated and must not be success"
+    );
+}
+
 #[tokio::test]
 async fn natural_exit_is_observable_without_a_request() {
     let mut rt = FakeRuntime::spawn(&[exit(0)]).expect("spawn fake runtime");

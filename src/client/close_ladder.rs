@@ -182,6 +182,11 @@ impl HarnessClient {
             Err(_elapsed) => {}
         }
 
+        // Leaving the EOF grace is escalation. Mark it before any signal so a
+        // runtime that catches SIGTERM and exits 0 is still reported as a
+        // non-successful, escalated exit rather than a clean one.
+        self.process.mark_forced_termination();
+
         // POSIX gets a catchable graceful signal; platforms without it (the
         // non-goal Windows tier) skip straight to forced termination, like
         // the TypeScript client.
