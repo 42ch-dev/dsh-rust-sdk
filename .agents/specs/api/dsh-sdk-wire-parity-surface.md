@@ -1,16 +1,17 @@
-# DSH SDK wire-parity surface
+# Specs: DSH SDK wire-parity surface
 
 **Status:** Frozen (2026-09-08)
-**Scope:** repo-level normative contract for the `deepseek-harness-sdk` wire surface — request methods, server notifications, content-block vocabulary, the `Config` / `RunResult` field set, defaults, and documented divergences from the reference clients.
 **Upstream basis:** `deepseek-harness` @ `c389f96bf3a9b6807cb71ed6bdad5849be0df6d8` (`dsh-v0.1.3-alpha.2-133-gc389f96bf3`, 2026-09-08), re-verified line by line on 2026-09-08. Every contract statement below cites `path:line` at that ref.
 **Alignment baseline:** the **Python SDK** is the parity baseline (`python/sdk`); the **TypeScript SDK** is the design twin (`packages/sdk/client`). Where they disagree, the crate follows Python unless a divergence is recorded here (§7).
 **Normative language:** `MUST` / `MUST NOT` are contract; `SHOULD` is strong guidance that a deviation must justify.
 
-This spec is cross-iteration authority. It states the target surface, not a stopgap. The launch/environment/home half of the contract lives in `dsh-runtime-launch-contract.md`; this file owns the wire and API-shape half.
+## Scope
 
----
+Repo-level normative contract for the `deepseek-harness-sdk` wire surface — request methods, server notifications, content-block vocabulary, the `Config` / `RunResult` field set, defaults, and documented divergences from the reference clients. This page owns the wire and API-shape half; the launch/environment/home half lives in [`../runtime/dsh-runtime-launch-contract.md`](../runtime/dsh-runtime-launch-contract.md), runtime process ownership in [`../runtime/dsh-runtime-process-lifecycle.md`](../runtime/dsh-runtime-process-lifecycle.md), and the crate-level map in [`../architecture/overview.md`](../architecture/overview.md).
 
-## 1. Contract summary
+## Current state
+
+### 1. Contract summary
 
 **Amended 2026-10-17 (re-verified at `dsh-v0.2.1-rc.1`).** The SDK runtime speaks **newline-delimited JSON-RPC 2.0 over stdio** with **seven request methods** — `initialize`, `session/prompt`, `session/resume`, `session/wait`, `session/working-directory/get`, `session/working-directory/set`, `shutdown` (`packages/sdk/protocol/src/types.ts:145-153`) — and **four server-to-client notifications** (`:137-142`). The frozen basis (`c389f96bf3`) declared exactly three request methods (`packages/sdk/protocol/src/types.ts:106-119`); the four additions are recorded in §2 and §8. The crate sends exactly **six** — `initialize`, `session/prompt`, `session/resume`, `session/working-directory/get`, `session/working-directory/set`, `shutdown`. Upstream's `session/wait` is deliberately not wrapped, matching both reference SDKs, whose public surfaces expose only resume plus working-directory get/set (§8; Task 1 report D.1–D.3). The crate MUST mirror that set exactly: no additional method strings, no additional notification names, and no client-directed request handling exposed as public API.
 
@@ -28,7 +29,7 @@ The crate MUST keep unknown-tolerant parsing: an unrecognized content-block `typ
 
 ---
 
-## 2. Request methods (C→S)
+### 2. Request methods (C→S)
 
 | Method | Params | Result | Upstream evidence |
 |---|---|---|---|
@@ -47,12 +48,12 @@ Normative rules:
 3. `session/prompt.contentBlocks` MUST be sent verbatim as the user message (`packages/sdk/protocol/src/types.ts:74-75`); the runtime does not re-normalize non-image blocks (`packages/sdk/server/src/server.ts:59-73`).
 4. `shutdown` MUST be sent only by the close ladder. The runtime disposes server-owned agents and subscriptions to quiescence and returns `{}` (`packages/sdk/server/src/server.ts:440-449`); the plugin then exits 0.
 5. Outgoing request ids SHOULD stay string UUIDs; incoming ids MUST accept both string and number, matching the reference transports.
-6. `serverInfo.name` MUST equal `deepseek-harness-sdk-runtime` exactly; `serverInfo.version` is hard-coded `0.0.1` with **no version negotiation** (`packages/sdk/server/src/server.ts:262`). Strict name equality is a deliberate, documented divergence (§7.4).
+6. `serverInfo.name` MUST equal `deepseek-harness-sdk-runtime` exactly; `serverInfo.version` is a fixed runtime literal with **no version negotiation** (`packages/sdk/server/src/server.ts:262`). Strict name equality is a deliberate, documented divergence (§7.4).
 7. **Documented runtime behavior — resumed-session model route (recorded 2026-11-06 at `dsh-v0.2.2-rc.1`), not a crate obligation.** `session/resume` applies the initialized route to the restored session: the initialized `provider`/`model` replaces the restored session's stored model selection, and a stored `reasoningEffort` survives only when the previous provider and model both equal the initialized ones (`packages/sdk/server/src/server.ts:574-590`; replacement comment `:577`, effort fallback `:581-585`). The crate sends no model fields on resume, so nothing in its request changes; a consumer MUST NOT assume the stored route is kept.
 
 ---
 
-## 3. Notifications (S→C)
+### 3. Notifications (S→C)
 
 | Notification | Payload | Emission site |
 |---|---|---|
@@ -80,7 +81,7 @@ Re-verification record (2026-11-06, `dsh-v0.2.2-rc.1`): §3 re-ran green with tw
 
 ---
 
-## 4. Session-tree semantics
+### 4. Session-tree semantics
 
 1. `Session::run` MUST subscribe to the session tree **before** writing the `session/prompt` request, so the receipt notification and everything after it are observed from the first broadcast. Python and TypeScript both subscribe before prompting (`python/sdk/src/deepseek_harness/client.py:268-299`; `packages/sdk/client/src/api.ts:186,191-196`).
 2. The receipt MUST be matched on `agent/inbox/spliced` → `inserted[].id` equal to the returned `messageId`. Matching `.messageId` never fires and would hang every run. Producer evidence: `packages/core/agent/src/types.ts:87-94`; both clients match `.id` (`python/sdk/src/deepseek_harness/api.py:192-202`; `packages/sdk/client/src/api.ts:289-293`).
@@ -91,7 +92,7 @@ Re-verification record (2026-11-06, `dsh-v0.2.2-rc.1`): §3 re-ran green with tw
 
 ---
 
-## 5. Content-block vocabulary
+### 5. Content-block vocabulary
 
 ### 5.1 The six variants (normative)
 
@@ -138,13 +139,13 @@ Because the crate keeps `session.event.event` untyped (§3.2), the run path is u
 
 #### 5.3.1 Supersession amendment (2026-09-24): `SESSION_FORMAT_VERSION` at `dsh-v0.1.7-rc.1`
 
-The frozen statement above records the frozen basis and is correct there: `SESSION_FORMAT_VERSION = 2` at `c389f96bf3` (`packages/core/session/src/types.ts:86`, re-observed 2026-09-24). The fact is superseded within the studied range `dsh-v0.1.5-rc.2 → dsh-v0.1.7-rc.1`: the constant is **3** at `dsh-v0.1.5-rc.2` (`types.ts:88` at that tag) and **4** at `dsh-v0.1.7-rc.1` (`types.ts:89` at the baseline tag) — a one-way upgrade: the version is "a single monotonic integer", historical generations are translated forward on read, and there is no version negotiation (constant doc comment `packages/core/session/src/types.ts:68-89`; header translation `:93`; both at the baseline tag). No crate rule in §5.3 changes: `session.event.event` stays opaque (§3.2), so the advance to V4 alters no wire or parsing obligation and the run path is unaffected exactly as stated above; the MUST NOT rules (no `assistant/chunk` claim, no embedded-stream parsing) apply to every generation. Evidence: plan `11-dsh-0.1.7-rc1-realignment` Task 1 report (`.mstar/sdd/11-dsh-0.1.7-rc1-realignment/task-1-report.md`) plus pinned-ref re-observation of both anchors on 2026-09-24 (`git show <tag>:packages/core/session/src/types.ts` → `SESSION_FORMAT_VERSION` 3 at `dsh-v0.1.5-rc.2`, 4 at `dsh-v0.1.7-rc.1`); §5.1.1 records the matching "reserved for Session V4 persistence" note. (Amendment 2026-09-24, plan `11-dsh-0.1.7-rc1-realignment`, QC finding F-002.)
+The frozen statement above records the frozen basis and is correct there: `SESSION_FORMAT_VERSION = 2` at `c389f96bf3` (`packages/core/session/src/types.ts:86`, re-observed 2026-09-24). The fact is superseded within the studied range `dsh-v0.1.5-rc.2 → dsh-v0.1.7-rc.1`: the constant is **3** at `dsh-v0.1.5-rc.2` (`types.ts:88` at that tag) and **4** at `dsh-v0.1.7-rc.1` (`types.ts:89` at the baseline tag) — a one-way upgrade: the version is "a single monotonic integer", historical generations are translated forward on read, and there is no version negotiation (constant doc comment `packages/core/session/src/types.ts:68-89`; header translation `:93`; both at the baseline tag). No crate rule in §5.3 changes: `session.event.event` stays opaque (§3.2), so the advance to V4 alters no wire or parsing obligation and the run path is unaffected exactly as stated above; the MUST NOT rules (no `assistant/chunk` claim, no embedded-stream parsing) apply to every generation. Evidence: plan `11-dsh-0.1.7-rc1-realignment` Task 1 report plus pinned-ref re-observation of both anchors on 2026-09-24 (`git show <tag>:packages/core/session/src/types.ts` → `SESSION_FORMAT_VERSION` 3 at `dsh-v0.1.5-rc.2`, 4 at `dsh-v0.1.7-rc.1`); §5.1.1 records the matching "reserved for Session V4 persistence" note. (Amendment 2026-09-24, plan `11-dsh-0.1.7-rc1-realignment`, QC finding F-002.)
 
 Re-verification record (2026-10-17): §5 was re-verified at `dsh-v0.2.1-rc.1` (Task 1 report W-10–W-14, W-21–W-25). Every §5 rule holds with moved line numbers only (`SESSION_FORMAT_VERSION = 4` at `packages/core/session/src/types.ts:90`; `ContentBlockMap` keeps its seven §5.1.1 members at `packages/llm/llm/src/types.ts:137-144`). No §5 content is restated or changed.
 
 ---
 
-## 6. Field-level parity table (Python baseline)
+### 6. Field-level parity table (Python baseline)
 
 ### 6.1 `Config`
 
@@ -237,7 +238,7 @@ Re-verification record (2026-11-06, `dsh-v0.2.2-rc.1`): §6 re-ran with four cha
 
 ---
 
-## 7. Documented divergences
+### 7. Documented divergences
 
 Each divergence below is deliberate and MUST be stated in rustdoc and, where user-visible, in the README pair. A contributor MUST NOT "fix" one back to reference behaviour without a superseding spec decision.
 
@@ -279,7 +280,7 @@ The crate also MUST NOT consume `session.query.completed` (§3): it is an unknow
 
 ---
 
-## 8. Deferred and non-goal surface
+### 8. Deferred and non-goal surface
 
 These are **out of scope** and MUST NOT be documented as delivered:
 
@@ -287,7 +288,7 @@ These are **out of scope** and MUST NOT be documented as delivered:
 - Python-only `next_request` / `respond` / `notify` (§7.2).
 - A Rust `expandAssistantStream` equivalent for v2 embedded streams (§5.3).
 - TypeScript-parity helpers (the crate has no TS parity contract).
-- Protocol version negotiation (`serverInfo.version` is hard-coded `0.0.1`).
+- Protocol version negotiation (`serverInfo.version` is a fixed runtime literal).
 - `session/wait` (recorded 2026-10-17 at `dsh-v0.2.1-rc.1`; re-anchored 2026-11-06 at `dsh-v0.2.2-rc.1`): upstream declares it (`packages/sdk/protocol/src/types.ts:125-128,215`; dispatch `packages/sdk/server/src/server.ts:520-524`), but **neither reference SDK's public surface wraps it** — Python and TypeScript each expose only resume plus working-directory get/set, with no wrapper anywhere in `python/sdk/src/deepseek_harness/**` or `packages/sdk/client/src/**` (Task 1 report D.1/D.2). Upstream's own `packages/subagent/subagent-dsh-sdk/src/run.ts:335` consumes the method internally through the raw `request()` escape hatch. Exposing it in this crate therefore takes a deliberate spec decision, never an accident.
 - `session/query` (recorded 2026-11-06 at `dsh-v0.2.2-rc.1`) — **decided non-goal, not a gap.** Upstream declares it (`packages/sdk/protocol/src/types.ts:99-113,213`; dispatch `packages/sdk/server/src/server.ts:504-512`), but no *public* reference surface exposes it: Python's only wrapper is the private `HarnessClient._query` (`python/sdk/src/deepseek_harness/client.py:228`), and TypeScript's `HarnessSession` offers only `getWorkingDirectory` / `setWorkingDirectory` / `run` (`packages/sdk/client/src/api.ts:236,246,260`), reaching `session/query` solely through the internal `queryInput` helper (`packages/sdk/client/src/client.ts:590-598`). No crate consumer has asked for slash-command routing, and `Session::run` deliberately keeps `session/prompt` (§7.7). Wrapping it would add a feature, not restore parity.
 - `approval/request` (recorded 2026-11-06 at `dsh-v0.2.2-rc.1`) — **decided non-goal, not a gap.** It is a server→client request the server only sends after the client opts in with `initialize.approvalRequests === true` (`packages/sdk/protocol/src/types.ts:239-242`, field `:22`; gate `packages/sdk/server/src/server.ts:130-144,258`). The crate never sends the field and auto-answers client-directed requests `-32601` (§7.2), so it cannot receive one; no public reference wrapper exists either.
@@ -295,7 +296,25 @@ These are **out of scope** and MUST NOT be documented as delivered:
 
 ---
 
-## 9. Verification obligations
+## Invariants
+
+- `initialize` is the first request on the transport, and `start()` awaits its result before returning (§1, §7).
+- `serverInfo.name` equals `deepseek-harness-sdk-runtime` exactly; `serverInfo.version` is a fixed runtime literal with no version negotiation (§7.4).
+- Outgoing request ids stay string UUIDs; incoming ids accept both string and number (§1).
+- The crate sends the six request methods in §2 and models the four notifications in §3; unknown methods stay opaque and unknown notifications remain passive.
+- The Python SDK is the parity baseline; every divergence is recorded in §7 and nowhere implied.
+
+## Where it lives
+
+- Implementation: `src/protocol.rs`, `src/transport.rs`, `src/client/`, `src/api.rs`, `src/lib.rs`.
+- Tests: `tests/run_semantics.rs`, `tests/common/fake_runtime.rs` (the scripted fake runtime).
+- Sibling specs: [`../runtime/dsh-runtime-launch-contract.md`](../runtime/dsh-runtime-launch-contract.md), [`../runtime/dsh-runtime-process-lifecycle.md`](../runtime/dsh-runtime-process-lifecycle.md), [`../architecture/overview.md`](../architecture/overview.md).
+
+## Change obligations
+
+Any change to request methods, notifications, session-tree semantics, content-block vocabulary, field parity, or documented divergences MUST update this spec (and the parity tables) in the same change. Upstream drift is handled through the verification obligations and citation index below.
+
+### 9. Verification obligations
 
 A change to this contract MUST be verifiable by:
 
@@ -307,7 +326,7 @@ A change to this contract MUST be verifiable by:
 
 ---
 
-## 10. Citation index (upstream @ `c389f96bf3`)
+### 10. Citation index (upstream @ `c389f96bf3`)
 
 | Path | Lines used |
 |---|---|
@@ -352,7 +371,7 @@ Re-baseline citations (upstream @ `dsh-v0.2.1-rc.1` = `1600d8a1e140dcde43a1a0941
 | `python/sdk/src/deepseek_harness/api.py` | 124-131, 148-151, 153-156 |
 | `python/sdk/src/deepseek_harness/client.py` | 191-196, 199-205, 208-214 |
 
-Re-verification rule: if upstream advances past `dsh-v0.2.1-rc.1`, re-run the greps behind §2, §3, §5.1, §5.3, and §6.3 against the new ref before restating any line here. A moved line number is not a contract change; a changed rule is. Re-baselined 2026-10-17 at `dsh-v0.2.1-rc.1` (`1600d8a1e1`): all 25 wire §10 rows re-ran green (Task 1 report §A — moved line numbers only, no changed rule). Expected outputs at this ref: the request map at `packages/sdk/protocol/src/types.ts:145-153` with seven members, the four additions at `:148-151` (grep: `git grep -n "session/resume\|session/wait\|session/working-directory" dsh-v0.2.1-rc.1 -- packages/sdk/protocol/src/types.ts`); `serverInfo` still `{ name: 'deepseek-harness-sdk-runtime', version: '0.0.1' }` at `packages/sdk/server/src/server.ts:188`; `ContentBlockMap` at `packages/llm/llm/src/types.ts:137-144` with the seven members of §5.1.1 and `ImageBlock.offloaded?: true` at `:88`; no `tool-result` map member and no `ToolResultBlock` anywhere under `packages/llm`; tool results as message-level `role: 'tool'` at `packages/llm/llm/src/message.ts:299-305`; `SESSION_FORMAT_VERSION = 4` at `packages/core/session/src/types.ts:90`. The 2026-09-24 `dsh-v0.1.7-rc.1` expectations above remain history; the frozen `c389f96bf3` table remains the frozen-basis record.
+Re-verification rule: if upstream advances past `dsh-v0.2.1-rc.1`, re-run the greps behind §2, §3, §5.1, §5.3, and §6.3 against the new ref before restating any line here. A moved line number is not a contract change; a changed rule is. Re-baselined 2026-10-17 at `dsh-v0.2.1-rc.1` (`1600d8a1e1`): all 25 wire §10 rows re-ran green (Task 1 report §A — moved line numbers only, no changed rule). Expected outputs at this ref: the request map at `packages/sdk/protocol/src/types.ts:145-153` with seven members, the four additions at `:148-151` (grep: `git grep -n "session/resume\|session/wait\|session/working-directory" dsh-v0.2.1-rc.1 -- packages/sdk/protocol/src/types.ts`); `serverInfo` still matches the fixed `name` / `version` literals at `packages/sdk/server/src/server.ts:188`; `ContentBlockMap` at `packages/llm/llm/src/types.ts:137-144` with the seven members of §5.1.1 and `ImageBlock.offloaded?: true` at `:88`; no `tool-result` map member and no `ToolResultBlock` anywhere under `packages/llm`; tool results as message-level `role: 'tool'` at `packages/llm/llm/src/message.ts:299-305`; `SESSION_FORMAT_VERSION = 4` at `packages/core/session/src/types.ts:90`. The 2026-09-24 `dsh-v0.1.7-rc.1` expectations above remain history; the frozen `c389f96bf3` table remains the frozen-basis record.
 
 Re-baseline citations (upstream @ `dsh-v0.2.2-rc.1` = `66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db`, 2026-11-04; recorded 2026-11-06 — the §1/§2/§3/§6/§7.7/§8 amendments above; every earlier table stays at its recorded ref, kept as history):
 
@@ -373,4 +392,4 @@ Re-baseline citations (upstream @ `dsh-v0.2.2-rc.1` = `66491b05e3f05ad35bcdd4f6c
 | `python/sdk/src/deepseek_harness/client.py` | 174-175, 180-199, 201-218, 220-226, 228-241, 243-250, 252-259 |
 | `python/sdk/tests/test_client.py` | 968, 990, 994 |
 
-Re-verification rule (re-anchored 2026-11-06): if upstream advances past `dsh-v0.2.2-rc.1`, re-run the greps behind §2, §3, §5.1, §5.3, §6.1–§6.4, §7.7, and §8 against the new ref before restating any line here. A moved line number is not a contract change; a changed rule is. Re-baselined 2026-11-06 at `dsh-v0.2.2-rc.1` (`66491b05e3`): **29 wire rows — 27 PASS / 2 FAIL (fact)** (Task 1 report §1; Task 1 review confirms the counts), the two changed facts being the `turn/end` vocabulary and Python's `run()` routing, both restated above as F-1/F-2; the parallel launch inventory is **22 rows — 20 PASS / 2 FAIL (moved)**. One drift correction is recorded with them: `forked` was already present at the `dsh-v0.2.1-rc.1` baseline, so the 2026-10-17 re-verification missed a pre-existing kind rather than this tag adding one (F-1). Expected outputs at this ref: the request map at `packages/sdk/protocol/src/types.ts:210-219` with eight members and `session/query` at `:213`; the notification map at `:193-207` with six names; `serverInfo` still `{ name: 'deepseek-harness-sdk-runtime', version: '0.0.1' }` at `packages/sdk/server/src/server.ts:262`; `SESSION_FORMAT_VERSION = 4` at `packages/core/session/src/types.ts:90`; `ContentBlockMap` at `packages/llm/llm/src/types.ts:144-152` with the seven §5.1.1 members.
+Re-verification rule (re-anchored 2026-11-06): if upstream advances past `dsh-v0.2.2-rc.1`, re-run the greps behind §2, §3, §5.1, §5.3, §6.1–§6.4, §7.7, and §8 against the new ref before restating any line here. A moved line number is not a contract change; a changed rule is. Re-baselined 2026-11-06 at `dsh-v0.2.2-rc.1` (`66491b05e3`): **29 wire rows — 27 PASS / 2 FAIL (fact)** (Task 1 report §1; Task 1 review confirms the counts), the two changed facts being the `turn/end` vocabulary and Python's `run()` routing, both restated above as F-1/F-2; the parallel launch inventory is **22 rows — 20 PASS / 2 FAIL (moved)**. One drift correction is recorded with them: `forked` was already present at the `dsh-v0.2.1-rc.1` baseline, so the 2026-10-17 re-verification missed a pre-existing kind rather than this tag adding one (F-1). Expected outputs at this ref: the request map at `packages/sdk/protocol/src/types.ts:210-219` with eight members and `session/query` at `:213`; the notification map at `:193-207` with six names; `serverInfo` still matches the fixed `name` / `version` literals at `packages/sdk/server/src/server.ts:262`; `SESSION_FORMAT_VERSION = 4` at `packages/core/session/src/types.ts:90`; `ContentBlockMap` at `packages/llm/llm/src/types.ts:144-152` with the seven §5.1.1 members.

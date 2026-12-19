@@ -7,7 +7,7 @@
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 
 发布历史见 [CHANGELOG](CHANGELOG.md)；当前设计与未来接入已运行 DSH 的路径见
-[ARCHITECTURE.md](ARCHITECTURE.md)。
+[架构总览](.agents/specs/architecture/overview.md)。
 
 面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 （DSH）运行时的 Rust 客户端 SDK。运行时即**在具名 profile 下启动的 `dsh`
@@ -455,7 +455,7 @@ fork 不会新增树边。树通知经由一条容量上限为 4096、drop-oldes
 `$DSH_HOME/.credentials.yaml` 里已存储的条目**可能优先于**启动环境。究竟是
 显式注入的 `DEEPSEEK_API_KEY` 生效，还是已存储条目生效，**未经验证**：启动
 契约把该优先级记录为源自上游报告，并把这一交互列为开放问题，从未断言任一
-结果（`.mstar/specs/dsh-runtime-launch-contract.md` §4.1）。请把注入视为
+结果（`.agents/specs/runtime/dsh-runtime-launch-contract.md` §4.1）。请把注入视为
 运行时的一个受支持输入，而非权威凭据。
 
 ## 刻意分歧
@@ -541,7 +541,7 @@ MSRV：当前 stable Rust（`Cargo.toml` 未固定最低版本；本 crate 跟�
   不属于本版本。请按[运行时获取](#运行时获取)自行获取运行时。
 - **仅限自有运行时** —— 本 crate 无法接入用户已经打开的 DSH 桌面/Web 应用，
   也无法列出或取消其中的会话。那是独立的未来适配器（见
-  [ARCHITECTURE.md](ARCHITECTURE.md)）；当前客户端拥有自己的 headless
+  [架构总览](.agents/specs/architecture/overview.md)）；当前客户端拥有自己的 headless
   SDK-profile 运行时。
 
 ## License

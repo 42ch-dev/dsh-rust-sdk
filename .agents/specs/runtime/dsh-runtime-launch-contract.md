@@ -1,15 +1,16 @@
-# DSH runtime launch, home, and configuration contract
+# Specs: DSH runtime launch, home, and configuration contract
 
 **Status:** Frozen (2026-09-08)
-**Scope:** repo-level normative contract for how `deepseek-harness-sdk` resolves, launches, and configures a DSH runtime process.
 **Upstream basis:** `deepseek-harness` @ `c389f96bf3a9b6807cb71ed6bdad5849be0df6d8` (`dsh-v0.1.3-alpha.2-133-gc389f96bf3`, 2026-09-08), re-verified line by line on 2026-09-08. Every contract statement below cites `path:line` at that ref.
 **Normative language:** `MUST` / `MUST NOT` are contract; `SHOULD` is strong guidance that a deviation must justify. Prose without these words is rationale.
 
-This spec is cross-iteration authority. It describes the target contract, not a stopgap. Per-plan process narrative, task lists, and iteration-local decisions do not belong here; they live in `.mstar/plans/` and `.mstar/iterations/`.
+## Scope
 
----
+Repo-level normative contract for how `deepseek-harness-sdk` resolves, launches, and configures a DSH runtime process. This page is the cross-cutting authority for the launch half of the SDK; it describes the target contract, not a stopgap, and leaves the wire/API surface to [`../api/dsh-sdk-wire-parity-surface.md`](../api/dsh-sdk-wire-parity-surface.md), runtime process ownership to [`dsh-runtime-process-lifecycle.md`](dsh-runtime-process-lifecycle.md), and the crate-level map to [`../architecture/overview.md`](../architecture/overview.md).
 
-## 1. Contract summary
+## Current state
+
+### 1. Contract summary
 
 The DSH runtime is **the `dsh` CLI booted under a named profile** (`apps/cli/package.json:2,15-17`). There is no separate JSON-RPC agent program: the stdio JSON-RPC server is a plugin row inside the profile bundle (`packages/bundle/sdk-app/cordis.patch.yml:18-19`, `packages/bundle/sdk-minimal/cordis.patch.yml:11-12`).
 
@@ -17,11 +18,11 @@ The crate MUST therefore compose a **launch** (program + ordered argv + child en
 
 The crate MUST NOT bundle, download, ship, or vend a runtime. Runtime acquisition stays bring-your-own (§8).
 
-**Runtime install prerequisite (re-verified 2026-12-16 at `dsh-v0.3.0-rc.3`; recorded 2026-12-14 at `dsh-v0.3.0-rc.2`; recorded 2026-12-12 at `dsh-v0.3.0-rc.1`; recorded 2026-12-06 at `dsh-v0.2.3-alpha.4`).** The `dsh` CLI declares Node **`^24.22.3 || >=26.13.1`** (`apps/cli/package.json:194-195`). Bring-your-own therefore means an operator-installed runtime on a Node release inside that range; the crate installs, downloads, and versions nothing itself, and a caller below the bound gets the CLI's own engine failure rather than a crate error.
+**Runtime install prerequisite (re-verified 2026-12-16 at `dsh-v0.3.0-rc.3`; recorded 2026-12-14 at `dsh-v0.3.0-rc.2`; recorded 2026-12-12 at `dsh-v0.3.0-rc.1`; recorded 2026-12-06 at `dsh-v0.2.3-alpha.4`).** The `dsh` CLI declares its required Node engine range in `apps/cli/package.json` (`engines`, `:194-195`). Bring-your-own therefore means an operator-installed runtime on a Node release inside that range; the crate installs, downloads, and versions nothing itself, and a caller below the bound gets the CLI's own engine failure rather than a crate error.
 
 ---
 
-## 2. Launch grammar
+### 2. Launch grammar
 
 ### 2.1 Upstream grammar (normative)
 
@@ -57,7 +58,7 @@ Both reference clients compose exactly this argv:
 
 ---
 
-## 3. `DSH_HOME` resolution
+### 3. `DSH_HOME` resolution
 
 ### 3.1 Upstream precedence (normative)
 
@@ -94,7 +95,7 @@ TypeScript does **not** refuse: `dshHome` is optional and `undefined` injects no
 
 ---
 
-## 4. Child environment
+### 4. Child environment
 
 ### 4.1 Keys the crate writes
 
@@ -128,7 +129,7 @@ Writing them is not merely useless — it is misleading: the old code made `Conf
 
 ---
 
-## 5. Removal list (each item with its replacement)
+### 5. Removal list (each item with its replacement)
 
 Every item below MUST be removed with **no alias, no `#[deprecated]` shim, no `Option` fallback** (repo rule: remove obsolete paths). Each MUST appear in the spec, both READMEs, and the changelog fragment with the replacement named on the same line (AC5). The list is fixed here and MUST NOT drift between plans.
 
@@ -151,7 +152,7 @@ Every item below MUST be removed with **no alias, no `#[deprecated]` shim, no `O
 
 ---
 
-## 6. Public surface
+### 6. Public surface
 
 ### 6.1 `Config` field set
 
@@ -196,7 +197,7 @@ Removed relative to v0.1: `session_root`, `cordis_config`, `launch_args_override
 
 ---
 
-## 7. Error semantics
+### 7. Error semantics
 
 The crate MUST keep its existing typed taxonomy (`src/error.rs:8-55`) and map launch/config failures as follows:
 
@@ -214,7 +215,7 @@ The crate MUST keep its existing typed taxonomy (`src/error.rs:8-55`) and map la
 
 ---
 
-## 8. Durable roadmap interaction (deferred scope)
+### 8. Durable roadmap interaction (deferred scope)
 
 This section records the long-term contract interaction with the **deferred** roadmap item `runtime-bin-delivery`. It is normative for what this spec permits later; it is **not** in scope for this spec's current obligations.
 
@@ -226,7 +227,25 @@ This section records the long-term contract interaction with the **deferred** ro
 
 ---
 
-## 9. Verification obligations
+## Invariants
+
+- The runtime is the `dsh` CLI booted under a named profile; the crate composes argv (`--profile <name>` plus ordered `--patch` pairs) and child environment, never a bare program (§2).
+- `DSH_HOME` resolves `Config::dsh_home` → non-empty `DSH_HOME` → `~/.dsh`; the resolved path is absolute with `~` expanded (§3).
+- `DSH_CORDIS_CONFIG`, `DSH_SESSION_ROOT`, and `DSH_CWD` are never written into the child environment (§4).
+- Every identifier in the removal list (§5) stays removed unless its replacement is named; `DSH_RUNTIME_BIN` remains a supported override (§5, §8).
+- The `Config` / `RunResult` field sets and error semantics follow §6 and §7; the crate never bundles, downloads, ships, or vendors a runtime (§1, §8).
+
+## Where it lives
+
+- Implementation: `src/runtime.rs`, `src/api.rs`, `src/client/core.rs`, `src/lib.rs`.
+- Tests: `tests/real_runtime.rs`, `tests/client_lifecycle.rs`, `tests/fixtures/`.
+- Sibling specs: [`../api/dsh-sdk-wire-parity-surface.md`](../api/dsh-sdk-wire-parity-surface.md), [`dsh-runtime-process-lifecycle.md`](dsh-runtime-process-lifecycle.md), [`../architecture/overview.md`](../architecture/overview.md).
+
+## Change obligations
+
+Any change to launch grammar, `DSH_HOME` resolution, child environment, the removal list, the `Config` / `RunResult` surface, or error semantics MUST update this spec in the same change. Upstream drift is handled through the verification obligations and citation index below.
+
+### 9. Verification obligations
 
 A change to this contract MUST be verifiable by:
 
@@ -234,11 +253,11 @@ A change to this contract MUST be verifiable by:
 2. **Unit tests** over the home-resolution matrix: explicit wins → inherited non-empty → blank falls through → nothing resolves `~/.dsh`; resolved path absolute with `~` expanded; resolution driven by an injected env map so tests never touch a real home.
 3. **A public accessor** returning the resolved home, asserted absolute (§3.2.4).
 4. **A keyless handshake** against a real `dsh`: `start()` completes `initialize` and `close()` reaps the child, with no API key.
-5. **A removal grep**: for every identifier in §5, `grep -n "<identifier>" .mstar/specs/*.md README.md README.zh.md .changes/unreleased/*.md` returns at least one hit on a line that names the replacement.
+5. **A removal grep**: for every identifier in §5, `grep -n "<identifier>" .agents/specs/*/*.md README.md README.zh.md .changes/unreleased/*.md` returns at least one hit on a line that names the replacement.
 
 ---
 
-## 10. Citation index (upstream @ `c389f96bf3`)
+### 10. Citation index (upstream @ `c389f96bf3`)
 
 | Path | Lines used |
 |---|---|
@@ -292,7 +311,7 @@ Re-baseline citations (upstream @ `dsh-v0.2.2-rc.1` = `66491b05e3f05ad35bcdd4f6c
 | `python/sdk/src/deepseek_harness/client.py` | 87, 180-199, 601-616 |
 | `python/sdk/tests/test_client.py` | 30-32, 211-213, 968, 990, 994 |
 
-Re-verification rule (re-anchored 2026-11-06): if upstream advances past `dsh-v0.2.2-rc.1`, re-run the greps in §2.1, §3.1, §4.1, §4.2, and §6 against the new ref before restating any line here. A moved line number is not a contract change; a changed rule is. Re-baselined 2026-11-06 at `dsh-v0.2.2-rc.1` (`66491b05e3`): **22 launch rows — 20 PASS / 2 FAIL (moved)** (Task 1 report §2), both failures being citation moves already corrected above — the shipped-profile registry (L-7/F-5) and the `initialize.cwd` consumption (L-16) — not changed crate obligations. Re-verified rows at the tag: `apps/cli/src/args.ts` (flags `:168-173`; `--profile` mandatory `:177-179`; empty name rejected `:182`; ordered repeatable `--patch` `:26,76,170`; empty patch path rejected `:113`; app-args tail `:167`); `apps/cli/package.json:2,4,14-16` with engines `>=24.9.0` at `:178-179`; `packages/util/official-bundles/src/bundles.ts:9-26`; `packages/boot/app-boot/src/profile.ts` (`PROFILES_DIR` `:39`, first-use self-init `:202`, `profilesDir` `:390`); `packages/util/home-paths/src/index.ts` (`:12` and `:18` exact; default `:70-71`; `~` expansion `:87`; resolution body `:108-109`; documented precedence `:127-136`); `packages/bundle/base/cordis.patch.yml` (`sessions` root `:138-141`; executor rows `:497-505`); `packages/bundle/sdk-app/cordis.patch.yml:5-6,17-19`; `packages/bundle/sdk-minimal/cordis.patch.yml:11-12`; `packages/sdk/server/src/server.ts:235,253,590`; `python/sdk/src/deepseek_harness/client.py:87,601-616`; `python/sdk/tests/test_client.py:30-32,211-213,968,990,994`; and the §4.2 no-reader grep (every hit inside Python's own removal assertions). Body sections not amended above keep their frozen `c389f96bf3` citations, whose rules re-verified with moved line numbers only.
+Re-verification rule (re-anchored 2026-11-06): if upstream advances past `dsh-v0.2.2-rc.1`, re-run the greps in §2.1, §3.1, §4.1, §4.2, and §6 against the new ref before restating any line here. A moved line number is not a contract change; a changed rule is. Re-baselined 2026-11-06 at `dsh-v0.2.2-rc.1` (`66491b05e3`): **22 launch rows — 20 PASS / 2 FAIL (moved)** (Task 1 report §2), both failures being citation moves already corrected above — the shipped-profile registry (L-7/F-5) and the `initialize.cwd` consumption (L-16) — not changed crate obligations. Re-verified rows at the tag: `apps/cli/src/args.ts` (flags `:168-173`; `--profile` mandatory `:177-179`; empty name rejected `:182`; ordered repeatable `--patch` `:26,76,170`; empty patch path rejected `:113`; app-args tail `:167`); `apps/cli/package.json:2,4,14-16` with its engines floor at `:178-179`; `packages/util/official-bundles/src/bundles.ts:9-26`; `packages/boot/app-boot/src/profile.ts` (`PROFILES_DIR` `:39`, first-use self-init `:202`, `profilesDir` `:390`); `packages/util/home-paths/src/index.ts` (`:12` and `:18` exact; default `:70-71`; `~` expansion `:87`; resolution body `:108-109`; documented precedence `:127-136`); `packages/bundle/base/cordis.patch.yml` (`sessions` root `:138-141`; executor rows `:497-505`); `packages/bundle/sdk-app/cordis.patch.yml:5-6,17-19`; `packages/bundle/sdk-minimal/cordis.patch.yml:11-12`; `packages/sdk/server/src/server.ts:235,253,590`; `python/sdk/src/deepseek_harness/client.py:87,601-616`; `python/sdk/tests/test_client.py:30-32,211-213,968,990,994`; and the §4.2 no-reader grep (every hit inside Python's own removal assertions). Body sections not amended above keep their frozen `c389f96bf3` citations, whose rules re-verified with moved line numbers only.
 
 **Re-baselined 2026-12-06 at `dsh-v0.2.3-alpha.4` (`da0d984253`, 2026-12-05).** The launch contract is unchanged: the six launcher flags are still `--profile`, `--from-default-profile`, repeatable `--patch`, `--dump-config`, `--dump-config-schema`, and `--dump-default-config` (`apps/cli/src/args.ts:178-183`); the `sdk` and `sdk-minimal` templates still ship (`packages/util/official-bundles/src/bundles.ts:20-25`); sessions still live under `$DSH_HOME/sessions` (`packages/bundle/base/cordis.patch.yml:143-145`); and `initialize.cwd` is still the workspace channel (`packages/sdk/server/src/server.ts:298,327`). The only rule change is the Node floor, amended above. The S19/executor row inventory moved with the ToolRegistry rewrite, but the crate launches profiles by name and never names a tool row, so no crate obligation changes.
 

@@ -52,7 +52,7 @@ pub struct DeepSeekHarness {
     /// (spec §3.2.4 observability; the value created at boot and injected
     /// into the child as `DSH_HOME`).
     dsh_home: PathBuf,
-    /// Lock-free process observer inherited from the client at startup.
+    /// Process observer inherited from the client at startup; does not hold the client lock.
     process: ProcessMonitor,
     /// Server identity returned by the handshake.
     server_info: ServerInfo,

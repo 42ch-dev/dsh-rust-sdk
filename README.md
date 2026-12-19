@@ -6,8 +6,8 @@ English | [中文](README.zh.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 
-See the [CHANGELOG](CHANGELOG.md) for the release history, and
-[ARCHITECTURE.md](ARCHITECTURE.md) for the current design and the future
+See the [CHANGELOG](CHANGELOG.md) for the release history, and the
+[architecture overview](.agents/specs/architecture/overview.md) for the current design and the future
 attach-to-a-running-DSH path.
 
 Rust client SDK for the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
@@ -521,7 +521,7 @@ explicitly injected `DEEPSEEK_API_KEY` or a stored entry — is **not
 verified**: the launch contract records that precedence as derived from an
 upstream report and this interaction as an open question, never as an
 assertion of either outcome
-(`.mstar/specs/dsh-runtime-launch-contract.md` §4.1). Treat the injection as
+(`.agents/specs/runtime/dsh-runtime-launch-contract.md` §4.1). Treat the injection as
 a supported input to the runtime, not as an authoritative credential.
 
 ## Deliberate divergences
@@ -617,7 +617,7 @@ tracks the stable toolchain).
   runtime per [Runtime acquisition](#runtime-acquisition).
 - **Owned runtime only** — the crate cannot attach to a DSH desktop/web
   application the user already has open, nor list/cancel its sessions. That
-  is a separate future adapter (see [ARCHITECTURE.md](ARCHITECTURE.md)); the
+  is a separate future adapter (see the [architecture overview](.agents/specs/architecture/overview.md)); the
   current client owns its own headless SDK-profile runtime.
 
 ## License

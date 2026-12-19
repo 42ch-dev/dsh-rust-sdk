@@ -1,0 +1,5 @@
+; Repository corpus layout declaration for the tracked docs.
+[config]
+knowledge_dir=.agents/knowledge
+specs_dir=.agents/specs
+adr_dir=.agents/adr

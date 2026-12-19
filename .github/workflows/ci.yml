@@ -64,7 +64,7 @@ jobs:
   #
   # Pin rationale: the SDK launch/wire contract was re-verified at
   # deepseek-harness `dsh-v0.3.0-rc.3` (`181d6850ad`, 2026-12-16) by
-  # re-running the `.mstar/specs/` re-verification inventories.
+  # re-running the `.agents/specs/` re-verification inventories.
   # The SDK-facing delta since `0.3.0-rc.2` (`3c8592f541`) is zero source diff:
   # `packages/sdk/{protocol,client,server}/src`, `python/sdk`, and
   # `apps/cli/src` are byte-identical to `dsh-v0.3.0-rc.2`. Upstream declares the same eight

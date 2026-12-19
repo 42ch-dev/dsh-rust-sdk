@@ -26,8 +26,8 @@ related_components:
 
 > **Status (2026-09-08): contract facts superseded.** The launch/env/config
 > half and the wire-surface facts this document used to carry are now the
-> frozen contract of `.mstar/specs/dsh-runtime-launch-contract.md` and
-> `.mstar/specs/dsh-sdk-wire-parity-surface.md` (both grounded at upstream
+> current-state contracts in `.agents/specs/runtime/dsh-runtime-launch-contract.md` and
+> `.agents/specs/api/dsh-sdk-wire-parity-surface.md` (both grounded at upstream
 > ref `c389f96bf3`). This document keeps only what the specs do not restate:
 > the source-verification method and the three corrected traps below.
 
@@ -58,8 +58,8 @@ Contract facts are verified **against the upstream runtime source at a pinned re
 
 Do not restate or re-derive these here; read them from the specs:
 
-- **Wire surface** — request methods, notification names and payloads, request-id rules, `serverInfo` contract, the six-variant content-block vocabulary, `reasoningEffort` omit-when-unset, the bounded `initialize`, the per-notification callback, and the documented divergences (strict `serverInfo.name` equality, malformed-notification strictness, bounded broadcast buffer, stderr-tail cap): `.mstar/specs/dsh-sdk-wire-parity-surface.md` §2–§7.
-- **Launch/env/config half** — launch grammar (`dsh --profile <name>` + ordered `--patch` overlays), `DSH_HOME` precedence and the `~/.dsh` divergence from Python, the child-env key set including the three forbidden keys (`DSH_CORDIS_CONFIG`, `DSH_SESSION_ROOT`, `DSH_CWD`), the removal list with a replacement per item, the `Config` / `RunResult` field sets, the close ladder, and error semantics: `.mstar/specs/dsh-runtime-launch-contract.md` §2–§7.
+- **Wire surface** — request methods, notification names and payloads, request-id rules, `serverInfo` contract, the six-variant content-block vocabulary, `reasoningEffort` omit-when-unset, the bounded `initialize`, the per-notification callback, and the documented divergences (strict `serverInfo.name` equality, malformed-notification strictness, bounded broadcast buffer, stderr-tail cap): `.agents/specs/api/dsh-sdk-wire-parity-surface.md` §2–§7.
+- **Launch/env/config half** — launch grammar (`dsh --profile <name>` + ordered `--patch` overlays), `DSH_HOME` precedence and the `~/.dsh` divergence from Python, the child-env key set including the three forbidden keys (`DSH_CORDIS_CONFIG`, `DSH_SESSION_ROOT`, `DSH_CWD`), the removal list with a replacement per item, the `Config` / `RunResult` field sets, the close ladder, and error semantics: `.agents/specs/runtime/dsh-runtime-launch-contract.md` §2–§7.
 
 ## Why This Matters
 
