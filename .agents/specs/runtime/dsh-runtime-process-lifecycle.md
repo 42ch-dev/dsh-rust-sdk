@@ -111,7 +111,8 @@ lifecycle surface is therefore additive and centered on a cloneable observer.
 1. A successful low-level `initialize` MUST retain its `InitializeResult`'s
    `serverInfo`, exposed as `HarnessClient::server_info() -> Option<ServerInfo>`.
 2. `DeepSeekHarness::start` MUST retain the same identity and expose it as
-   `DeepSeekHarness::server_info() -> &ServerInfo`.
+   `DeepSeekHarness::server_info() -> ServerInfo` (an owned snapshot, matching
+   the owned return of the low-level accessor).
 3. `serverInfo.name` validation remains unchanged. The version is diagnostic
    only; this contract adds no version negotiation.
 
