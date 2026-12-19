@@ -5,52 +5,76 @@ use std::io;
 use tokio::process::Child;
 
 use crate::error::Error;
+use crate::platform::ProcessGuard;
 
+use super::process::ClosePolicy;
 use super::HarnessClient;
 use super::{closed_error, ladder_closed_error, lock, STDERR_TAIL_LIMIT, TASK_JOIN_GRACE};
 
 impl HarnessClient {
-    /// Shut the runtime down and reap it, resolving only after it exited.
+    /// Shut the runtime down gracefully and reap it, resolving only after it
+    /// exited.
     ///
     /// The close ladder per [`super::ClientTimeouts`]: a cooperative
     /// `shutdown` request bounded by `shutdown_timeout` (diagnostic only on
     /// failure) → drop stdin (EOF) → wait `eof_grace` → SIGTERM → wait
     /// `term_grace` → SIGKILL → wait. On Windows there is no SIGTERM tier:
-    /// after `eof_grace` the child is force-terminated and waited for.
+    /// after `eof_grace` the runtime tree is force-terminated and waited for.
     /// Pending requests are resolved with [`Error::TransportClosed`] and the
     /// read loop is joined; failure paths surface the exit status and captured
     /// stderr tail. Idempotent.
     ///
     /// Teardown is unconditional: even when a ladder tier fails, pending
     /// requests are resolved, the read/stderr tasks are joined (or aborted
-    /// after the join grace), and the notification producer is dropped. The
-    /// child is killed on drop (`kill_on_drop`), so it cannot outlive the
-    /// client; the returned error names the failing tier with the exit
-    /// status and stderr tail attached, and a later `close()` — seeing the
-    /// already-consistent terminal state — returns `Ok(())`.
+    /// after the join grace), and the notification and stderr producers are
+    /// dropped. The runtime tree is owned by a Unix process group or a
+    /// Windows kill-on-close Job Object; dropping the guard after reaping
+    /// terminates any descendants that survived the direct child. The returned
+    /// error names the failing tier with the exit status and stderr tail
+    /// attached, and a later `close()` — seeing the already-consistent terminal
+    /// state — returns `Ok(())`.
     pub async fn close(&mut self) -> Result<(), Error> {
+        self.close_with(ClosePolicy::Graceful).await
+    }
+
+    /// Close the runtime using an explicit [`ClosePolicy`].
+    ///
+    /// [`ClosePolicy::Graceful`] is exactly [`HarnessClient::close`].
+    /// [`ClosePolicy::Forced`] skips the cooperative `shutdown`, stdin EOF,
+    /// and grace waits and immediately terminates the runtime's process tree
+    /// (SIGKILL on Unix; the kill-on-close Job Object on Windows), then waits
+    /// for the direct child to be reaped.
+    ///
+    /// Both policies are idempotent and run the same unconditional teardown
+    /// tail. Teardown is unconditional: pending requests fail with
+    /// [`Error::TransportClosed`], and background tasks and producers are
+    /// released.
+    pub async fn close_with(&mut self, policy: ClosePolicy) -> Result<(), Error> {
         // Idempotent: a second close (or a close of an already-closed client)
         // returns immediately — the terminal state below is consistent.
         let Some(child_arc) = self.child.take() else {
             return Ok(());
         };
+        let mut guard = self.process_guard.take();
 
-        // Tier 1: cooperative `shutdown`, bounded. Failure is diagnostic
-        // only — the dispose ladder below is the authoritative teardown.
-        let shutdown = tokio::time::timeout(
-            self.timeouts.shutdown_timeout,
-            self.request("shutdown", None),
-        )
-        .await;
-        match shutdown {
-            Ok(Ok(_)) => {}
-            Ok(Err(err)) => {
-                tracing::debug!(error = %err, "shutdown request failed; dispose ladder is authoritative");
-                self.append_diagnostic(format!("shutdown request failed: {err}"));
-            }
-            Err(_elapsed) => {
-                tracing::debug!("shutdown request timed out; dispose ladder is authoritative");
-                self.append_diagnostic("shutdown request timed out".to_string());
+        if policy == ClosePolicy::Graceful {
+            // Tier 1: cooperative `shutdown`, bounded. Failure is diagnostic
+            // only — the dispose ladder below is the authoritative teardown.
+            let shutdown = tokio::time::timeout(
+                self.timeouts.shutdown_timeout,
+                self.request("shutdown", None),
+            )
+            .await;
+            match shutdown {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
+                    tracing::debug!(error = %err, "shutdown request failed; dispose ladder is authoritative");
+                    self.append_diagnostic(format!("shutdown request failed: {err}"));
+                }
+                Err(_elapsed) => {
+                    tracing::debug!("shutdown request timed out; dispose ladder is authoritative");
+                    self.append_diagnostic("shutdown request timed out".to_string());
+                }
             }
         }
 
@@ -58,19 +82,22 @@ impl HarnessClient {
         // read loop must not answer client-directed requests.
         lock(&self.state).closed = true;
 
-        // Tier 2: drop stdin -> EOF on the runtime's stdin. The read loop
-        // holds only a weak reference, so the pipe truly closes here.
+        // Drop stdin -> EOF on the runtime's stdin. The read loop holds only a
+        // weak reference, so the pipe truly closes here.
         drop(self.stdin.take());
 
-        // Tiers 3-6: wait for exit after EOF, then escalate through SIGTERM
-        // and SIGKILL, waiting at each tier. The child is killed on drop
-        // (`kill_on_drop`) when `close` returns, so a ladder failure cannot
-        // strand the process; the error carries the failing tier, exit
-        // status, and stderr tail (see `reap_with_ladder`).
         let reap_error = {
             let mut child = child_arc.lock().await;
-            self.reap_with_ladder(&mut child).await.err()
+            match policy {
+                ClosePolicy::Graceful => self.reap_with_ladder(&mut child, &mut guard).await.err(),
+                ClosePolicy::Forced => self.force_reap(&mut child, &mut guard).await.err(),
+            }
         };
+
+        // Kill any descendants that outlived the direct child and release the
+        // Job Object before joining tasks so a grandchild holding a pipe
+        // cannot delay teardown.
+        drop(guard);
 
         // Teardown is unconditional: once the client is closed the runtime
         // can never answer pending requests, so every waiter is resolved
@@ -108,6 +135,10 @@ impl HarnessClient {
             }
         }
 
+        // A close that could not observe the child's exit still ends the
+        // lifecycle: waiters must not park forever after the client is closed.
+        self.process.mark_exit(None);
+
         // Drop the notification producer (set the shared inner to `None`):
         // existing subscriptions drain their queues and then see the channel
         // close, and any `recv()` parked in `Receiver::recv().await` resolves
@@ -116,6 +147,8 @@ impl HarnessClient {
         // death (no `close()`); the second `take` here is a no-op in that
         // case, so a close-after-death sequence is safe.
         *lock(&self.notifications) = None;
+        // Same contract for the live stderr stream.
+        *lock(&self.stderr) = None;
     }
 
     /// Run the exit-wait ladder: stdin-EOF grace, then SIGTERM/SIGKILL on
@@ -125,7 +158,11 @@ impl HarnessClient {
     /// tier and the underlying I/O error, with the exit status (best-effort
     /// poll) and captured stderr tail attached — the same diagnostics the
     /// request fast-fail and EOF paths surface.
-    async fn reap_with_ladder(&self, child: &mut Child) -> Result<(), Error> {
+    async fn reap_with_ladder(
+        &self,
+        child: &mut Child,
+        guard: &mut Option<ProcessGuard>,
+    ) -> Result<(), Error> {
         match child.try_wait() {
             Ok(Some(_)) => {
                 self.record_exit(child);
@@ -150,7 +187,11 @@ impl HarnessClient {
         // the TypeScript client.
         #[cfg(unix)]
         {
-            if let Err(err) = signal_child(child, Signal::SIGTERM) {
+            let signal = match guard.as_mut() {
+                Some(guard) => guard.graceful(),
+                None => signal_child(child, Signal::SIGTERM),
+            };
+            if let Err(err) = signal {
                 // The child may have exited between the wait timeout and now.
                 match child.try_wait() {
                     Ok(Some(_)) => {
@@ -181,6 +222,35 @@ impl HarnessClient {
         }
 
         // Forced termination, then wait without a bound.
+        self.force_terminate_and_wait(child, guard).await
+    }
+
+    /// Immediate close path: terminate the whole runtime tree and reap the
+    /// direct child, skipping every cooperative tier.
+    async fn force_reap(
+        &self,
+        child: &mut Child,
+        guard: &mut Option<ProcessGuard>,
+    ) -> Result<(), Error> {
+        self.force_terminate_and_wait(child, guard).await
+    }
+
+    /// Terminate the runtime's process tree, force-kill the direct child as a
+    /// fallback, and wait for it to be reaped.
+    async fn force_terminate_and_wait(
+        &self,
+        child: &mut Child,
+        guard: &mut Option<ProcessGuard>,
+    ) -> Result<(), Error> {
+        // This path is entered only after the close policy decided to
+        // terminate, so an OS-reported code 0 must not read as clean success
+        // (Windows Job Object close reports 0).
+        self.process.mark_forced_termination();
+        if let Some(guard) = guard.as_mut() {
+            if let Err(err) = guard.terminate() {
+                tracing::debug!(error = %err, "process-tree termination failed; falling back to the direct child");
+            }
+        }
         if let Err(err) = child.start_kill() {
             // The child may have exited between the wait timeout and now.
             match child.try_wait() {
@@ -192,19 +262,21 @@ impl HarnessClient {
                 Err(poll_err) => {
                     return Err(self.ladder_failure(
                         child,
-                        "poll exit status after SIGKILL",
+                        "poll exit status after forced termination",
                         poll_err,
                     ));
                 }
             }
-            return Err(self.ladder_failure(child, "force-terminate with SIGKILL", err));
+            return Err(self.ladder_failure(child, "force-terminate runtime", err));
         }
         match child.wait().await {
             Ok(_status) => {
                 self.record_exit(child);
                 Ok(())
             }
-            Err(err) => Err(self.ladder_failure(child, "wait for exit after SIGKILL", err)),
+            Err(err) => {
+                Err(self.ladder_failure(child, "wait for exit after forced termination", err))
+            }
         }
     }
 
@@ -217,10 +289,10 @@ impl HarnessClient {
         ladder_closed_error(&lock(&self.state), tier, &err)
     }
 
-    /// Cache the child's exit code in the shared state for diagnostics.
+    /// Cache the child's exit code and publish the terminal lifecycle state.
     fn record_exit(&self, child: &mut Child) {
         if let Ok(Some(status)) = child.try_wait() {
-            lock(&self.state).exit_code = status.code();
+            self.process.mark_exit(status.code());
         }
     }
 
@@ -272,6 +344,11 @@ impl Drop for HarnessClient {
         // dropped. Taking it twice is a no-op, so this stays safe when
         // `close()` already ran the same tail.
         *lock(&self.notifications) = None;
+        // The live stderr stream has the same teardown contract.
+        *lock(&self.stderr) = None;
+        // A client dropped without close must not leave exit waiters parked;
+        // the unknown code records that the exit was not observed.
+        self.process.mark_exit(None);
     }
 }
 
@@ -300,8 +377,9 @@ mod tests {
 
     use tokio::sync::{broadcast, oneshot};
 
+    use super::super::process::ProcessMonitor;
     use super::super::session_tree::ParentMap;
-    use super::super::{ClientTimeouts, PendingRequests, SharedState};
+    use super::super::{ClientTimeouts, PendingRequests, SharedState, StderrProducer};
 
     #[test]
     fn ladder_failures_embed_exit_code_and_stderr_tail() {
@@ -312,6 +390,7 @@ mod tests {
             exit_code: Some(2),
             closed: true,
             stderr_tail: VecDeque::from(["boom: kaboom".to_string()]),
+            ..SharedState::default()
         };
         let err = io::Error::other("synthetic io failure");
         match ladder_closed_error(&state, "send SIGTERM", &err) {
@@ -363,12 +442,18 @@ mod tests {
             }
         });
 
+        let state = Arc::new(Mutex::new(SharedState::default()));
+        let stderr: StderrProducer = Arc::new(Mutex::new(None));
+        let process = ProcessMonitor::new(0, Arc::clone(&state), Arc::clone(&stderr));
         let client = HarnessClient {
             child: None,
             stdin: None,
             pending: Arc::new(Mutex::new(HashMap::new())),
             parent_map: Arc::new(Mutex::new(ParentMap::new())),
-            state: Arc::new(Mutex::new(SharedState::default())),
+            state,
+            process,
+            process_guard: None,
+            stderr,
             notifications: Arc::new(Mutex::new(None)),
             read_task: Some(task),
             stderr_task: None,
@@ -400,6 +485,8 @@ mod tests {
         let pending: PendingRequests = Arc::new(Mutex::new(HashMap::new()));
         let parent_map = Arc::new(Mutex::new(ParentMap::new()));
         let state = Arc::new(Mutex::new(SharedState::default()));
+        let stderr: StderrProducer = Arc::new(Mutex::new(None));
+        let process = ProcessMonitor::new(0, Arc::clone(&state), Arc::clone(&stderr));
         let (notifications, _receiver) = broadcast::channel(8);
         let mut client = HarnessClient {
             child: None,
@@ -407,6 +494,9 @@ mod tests {
             pending: Arc::clone(&pending),
             parent_map,
             state,
+            process,
+            process_guard: None,
+            stderr,
             notifications: Arc::new(Mutex::new(Some(notifications))),
             read_task: Some(tokio::spawn(async {})),
             stderr_task: Some(tokio::spawn(async {})),

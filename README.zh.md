@@ -2,11 +2,12 @@
 
 [English](README.md) | 中文
 
+[![Rust](https://img.shields.io/badge/rust-stable-orange)](rust-toolchain.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Language](https://img.shields.io/badge/language-Rust-orange)](Cargo.toml)
-[![crates.io](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
+[![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 
-发布历史见 [CHANGELOG](CHANGELOG.md)。
+发布历史见 [CHANGELOG](CHANGELOG.md)；当前设计与未来接入已运行 DSH 的路径见
+[ARCHITECTURE.md](ARCHITECTURE.md)。
 
 面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 （DSH）运行时的 Rust 客户端 SDK。运行时即**在具名 profile 下启动的 `dsh`
@@ -402,6 +403,24 @@ SIGKILL → 等待。该阶梯幂等，是无条件清理（任何一层的失�
 强制终止并等待。协作式 `shutdown` 请求与 EOF 宽限仍会先执行；`term_grace`
 仅在 Unix 上适用。
 
+运行时进程树被纳入容器：Unix 子进程是进程组组长（关闭时向进程组发信号），
+Windows 子进程被分配到 kill-on-close Job Object。`close_with(ClosePolicy::Forced)`
+跳过协作式 `shutdown` 与所有宽限时间，立即终止进程树，并仍等待直接子进程被
+回收。`close()` 仍是优雅路径。
+
+### 进程监控与服务器身份
+
+`HarnessClient::process_monitor()` 与 `DeepSeekHarness::process_monitor()`
+返回可克隆的 `ProcessMonitor`；它不持有客户端锁，在 close 或 drop 后仍可用：
+
+- `pid()` 与 `status()`（`Running` 或 `Exited(ProcessExit)`）；
+- `wait_for_exit()`：无需发起协议请求即可等待终止事件；
+- `stderr_tail()` 读取保留的诊断尾部，`subscribe_stderr()` 订阅有界的实时 stderr；
+- `ProcessExit.success` 仅在未被强制终止且正常退出码为 0 时为 true。
+
+`DeepSeekHarness::server_info()`（以及 `HarnessClient::server_info()`）暴露成功
+`initialize` 握手保留的 `serverInfo` 名称与版本。它只作诊断，不进行版本协商。
+
 ### 通知
 
 线上有六种服务器到客户端的通知（上游声明）；本 crate 建模其中四种：
@@ -520,7 +539,11 @@ MSRV：当前 stable Rust（`Cargo.toml` 未固定最低版本；本 crate 跟�
   机制，因此身份不符是硬性 `Error::SdkProtocol`。
 - **无运行时二进制分发 / 捆绑 / 下载** —— 运行时配套 crate 是路线图事项，
   不属于本版本。请按[运行时获取](#运行时获取)自行获取运行时。
+- **仅限自有运行时** —— 本 crate 无法接入用户已经打开的 DSH 桌面/Web 应用，
+  也无法列出或取消其中的会话。那是独立的未来适配器（见
+  [ARCHITECTURE.md](ARCHITECTURE.md)）；当前客户端拥有自己的 headless
+  SDK-profile 运行时。
 
 ## License
 
-Apache-2.0。
+本项目按 [Apache-2.0](LICENSE) 许可。

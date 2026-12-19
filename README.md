@@ -2,11 +2,13 @@
 
 English | [中文](README.zh.md)
 
+[![Rust](https://img.shields.io/badge/rust-stable-orange)](rust-toolchain.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Language](https://img.shields.io/badge/language-Rust-orange)](Cargo.toml)
-[![crates.io](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
+[![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 
-See the [CHANGELOG](CHANGELOG.md) for the release history.
+See the [CHANGELOG](CHANGELOG.md) for the release history, and
+[ARCHITECTURE.md](ARCHITECTURE.md) for the current design and the future
+attach-to-a-running-DSH path.
 
 Rust client SDK for the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 (DSH) runtime. The runtime is the `dsh` CLI booted under a named profile —
@@ -455,6 +457,28 @@ On Windows there is no SIGTERM tier: after stdin EOF and `eof_grace`, the
 child is force-terminated and waited for. The cooperative `shutdown` request
 and the EOF grace still run first; `term_grace` applies only on Unix.
 
+The runtime's process tree is contained: Unix children are process-group
+leaders (close signals the group), and Windows children are assigned to a
+kill-on-close Job Object. `close_with(ClosePolicy::Forced)` skips cooperative
+shutdown and every grace interval, terminates the tree immediately, and still
+reaps the direct child. `close()` remains the graceful path.
+
+### Process monitoring and server identity
+
+`HarnessClient::process_monitor()` and `DeepSeekHarness::process_monitor()`
+return a cloneable `ProcessMonitor` that does not hold the client lock and
+remains usable after close or drop:
+
+- `pid()` and `status()` (`Running` or `Exited(ProcessExit)`);
+- `wait_for_exit()` for a terminal event without issuing a protocol request;
+- `stderr_tail()` for the retained diagnostics and `subscribe_stderr()` for a
+  bounded live stderr stream;
+- `ProcessExit.success` is true only for an unforced normal exit with code 0.
+
+`DeepSeekHarness::server_info()` (and `HarnessClient::server_info()`) exposes
+the `serverInfo` name and version retained from the successful `initialize`
+handshake. It is diagnostic only; there is no version negotiation.
+
 ### Notifications
 
 Upstream declares six server-to-client notifications; this crate models four
@@ -591,7 +615,11 @@ tracks the stable toolchain).
 - **No runtime binary delivery / bundling / download** — the runtime
   companion crate is a roadmap item, not part of this version. Acquire the
   runtime per [Runtime acquisition](#runtime-acquisition).
+- **Owned runtime only** — the crate cannot attach to a DSH desktop/web
+  application the user already has open, nor list/cancel its sessions. That
+  is a separate future adapter (see [ARCHITECTURE.md](ARCHITECTURE.md)); the
+  current client owns its own headless SDK-profile runtime.
 
 ## License
 
-Apache-2.0.
+This project is licensed under [Apache-2.0](LICENSE).

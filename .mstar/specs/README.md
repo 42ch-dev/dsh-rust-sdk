@@ -6,6 +6,7 @@ Repo-level normative specs (`{SPECS_DIR}` = `.mstar/specs/`): frozen, cross-iter
 |------|--------|-------|
 | [`dsh-runtime-launch-contract.md`](dsh-runtime-launch-contract.md) | Frozen (2026-09-08) | Launch grammar, `DSH_HOME` resolution + Python divergence, child environment, removal list with replacements, `Config` / `RunResult` field sets, error semantics, deferred `runtime-bin-delivery` interaction, verification obligations |
 | [`dsh-sdk-wire-parity-surface.md`](dsh-sdk-wire-parity-surface.md) | Frozen (2026-09-08) | Request methods, notifications, session-tree semantics, content-block vocabulary incl. `file`, field-level Python-parity tables, `reasoningEffort` omit-when-unset, bounded `initialize`, notification callback, documented divergences |
+| [`dsh-runtime-process-lifecycle.md`](dsh-runtime-process-lifecycle.md) | Proposed (2026-12-19) | Process ownership (Unix process group / Windows Job Object), `ProcessMonitor` status/exit/stderr observations, `ClosePolicy`, forced close, server identity, and the additive-API boundary |
 
 ## Reading rules
 

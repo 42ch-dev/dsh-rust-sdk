@@ -20,6 +20,7 @@
 
 mod close_ladder;
 mod core;
+mod process;
 mod read_loop;
 mod session_tree;
 mod subscription;
@@ -28,6 +29,9 @@ mod subscription;
 // re-exports in `lib.rs`) are unchanged by the split.
 pub(crate) use self::core::FORBIDDEN_ENV_KEYS;
 pub use self::core::{ClientTimeouts, HarnessClient, LaunchSpec};
+pub use self::process::{
+    ClosePolicy, ProcessExit, ProcessMonitor, ProcessStatus, StderrSubscription,
+};
 pub use self::subscription::NotificationSubscription;
 
 use std::collections::{HashMap, VecDeque};
@@ -39,7 +43,7 @@ use serde_json::Value;
 use tokio::sync::{broadcast, oneshot};
 
 use crate::error::Error;
-use crate::protocol::Notification;
+use crate::protocol::{Notification, ServerInfo};
 
 /// Default capacity of the notification broadcast channel. When a slow
 /// receiver falls more than this many notifications behind, the oldest are
@@ -98,6 +102,13 @@ struct SharedState {
     closed: bool,
     /// Captured runtime stderr, newest last, bounded to [`STDERR_TAIL_LIMIT`].
     stderr_tail: VecDeque<String>,
+    /// Current process lifecycle state, updated once at the terminal edge.
+    process_status: ProcessStatus,
+    /// The client has entered its forced-termination path; the eventual exit
+    /// must not be reported as a clean success even if the OS reports code 0.
+    forced_termination: bool,
+    /// Server identity returned by the last successful `initialize`.
+    server_info: Option<ServerInfo>,
 }
 
 /// The inner pending map: request id -> response sender.
@@ -131,6 +142,12 @@ type PendingRequests = Arc<PendingMap>;
 /// indefinitely mid-turn. Sharing the `Option` closes the channel from
 /// either path, so the parked-`recv` behavior is honored uniformly.
 type NotificationsProducer = Arc<Mutex<Option<broadcast::Sender<Notification>>>>;
+
+/// The shared, droppable live-stderr broadcast producer. Mirrors the
+/// notification producer's `Option` shape: every teardown path drops the
+/// original `Sender`, which closes the channel and wakes parked
+/// [`StderrSubscription::recv`] waiters with [`Error::TransportClosed`].
+pub(crate) type StderrProducer = Arc<Mutex<Option<broadcast::Sender<String>>>>;
 
 /// Build a transport-closed error with the exit status and captured stderr
 /// tail appended (TS `closedError` parity).
@@ -369,6 +386,7 @@ mod tests {
             exit_code: Some(1),
             closed: true,
             stderr_tail: VecDeque::from(["fatal: exploded".to_string()]),
+            ..SharedState::default()
         }));
         let (tx1, rx1) = oneshot::channel();
         let (tx2, rx2) = oneshot::channel();

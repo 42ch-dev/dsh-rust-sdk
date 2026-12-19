@@ -29,10 +29,11 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::client::{
-    HarnessClient, LaunchSpec, NotificationSubscription, DEFAULT_BROADCAST_CAPACITY,
+    ClosePolicy, HarnessClient, LaunchSpec, NotificationSubscription, ProcessMonitor,
+    DEFAULT_BROADCAST_CAPACITY,
 };
 use crate::error::Error;
-use crate::protocol::{ContentBlock, Notification};
+use crate::protocol::{ContentBlock, Notification, ServerInfo};
 use crate::runtime::{
     compose_env_with_home, env_var_non_empty, resolve_dsh_home_with, resolve_runtime, Config,
 };
@@ -51,6 +52,10 @@ pub struct DeepSeekHarness {
     /// (spec §3.2.4 observability; the value created at boot and injected
     /// into the child as `DSH_HOME`).
     dsh_home: PathBuf,
+    /// Lock-free process observer inherited from the client at startup.
+    process: ProcessMonitor,
+    /// Server identity returned by the handshake.
+    server_info: ServerInfo,
 }
 
 impl DeepSeekHarness {
@@ -111,7 +116,7 @@ impl DeepSeekHarness {
         timeouts.request_timeout = config.request_timeout;
         timeouts.initialize_timeout = config.initialize_timeout;
         let mut client = HarnessClient::spawn(spec, timeouts)?;
-        if let Err(err) = client
+        let init = match client
             .initialize_with_profile(
                 cwd.to_string_lossy().into_owned(),
                 &config.provider,
@@ -122,22 +127,49 @@ impl DeepSeekHarness {
             )
             .await
         {
-            // Python parity: no leaked child. The close ladder is
-            // unconditional teardown, so the child is always reaped even
-            // when a ladder tier reports a diagnostic error.
-            if let Err(close_err) = client.close().await {
-                tracing::debug!(
-                    error = %close_err,
-                    "close after a failed initialize reported a ladder error; \
-                     the child is still reaped"
-                );
+            Ok(init) => init,
+            Err(err) => {
+                // Python parity: no leaked child. The close ladder is
+                // unconditional teardown, so the child is always reaped even
+                // when a ladder tier reports a diagnostic error.
+                if let Err(close_err) = client.close().await {
+                    tracing::debug!(
+                        error = %close_err,
+                        "close after a failed initialize reported a ladder error; \
+                         the child is still reaped"
+                    );
+                }
+                return Err(err);
             }
-            return Err(err);
-        }
+        };
+        let process = client.process_monitor();
         Ok(Self {
             client: tokio::sync::Mutex::new(client),
             dsh_home,
+            process,
+            server_info: init.server_info,
         })
+    }
+
+    /// A cloneable observer for the runtime child's lifecycle and stderr.
+    ///
+    /// The observer is independent of the client lock and remains usable after
+    /// [`DeepSeekHarness::close`]: it exposes the process id, running/exit
+    /// status, an exit wait, the retained stderr tail, and a live stderr
+    /// subscription. See [`ProcessMonitor`].
+    #[must_use]
+    pub fn process_monitor(&self) -> ProcessMonitor {
+        self.process.clone()
+    }
+
+    /// The server identity returned by the successful startup handshake.
+    ///
+    /// Exposes `serverInfo.name` and `serverInfo.version` from the runtime
+    /// (for diagnostics and compatibility reporting). The handshake always
+    /// verifies the protocol-required name before `start` returns.
+    #[must_use]
+    pub fn server_info(&self) -> &ServerInfo {
+        &self.server_info
     }
 
     /// The resolved absolute harness home this instance was launched with
@@ -152,9 +184,22 @@ impl DeepSeekHarness {
         &self.dsh_home
     }
 
-    /// Shut the runtime down and reap it (the plan 01 close ladder).
+    /// Shut the runtime down gracefully and reap it (the close ladder).
+    ///
+    /// On Windows there is no SIGTERM tier: after stdin EOF and the EOF grace
+    /// the runtime tree is force-terminated. Use [`DeepSeekHarness::close_with`]
+    /// with [`ClosePolicy::Forced`] for an immediate process-tree stop.
     pub async fn close(&mut self) -> Result<(), Error> {
         self.client.lock().await.close().await
+    }
+
+    /// Close the runtime using an explicit [`ClosePolicy`].
+    ///
+    /// [`ClosePolicy::Graceful`] is [`DeepSeekHarness::close`];
+    /// [`ClosePolicy::Forced`] terminates the runtime tree immediately without
+    /// sending `shutdown` or waiting for the EOF grace.
+    pub async fn close_with(&mut self, policy: ClosePolicy) -> Result<(), Error> {
+        self.client.lock().await.close_with(policy).await
     }
 
     /// Create a session bound to this harness.

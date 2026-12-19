@@ -49,6 +49,11 @@ pub fn env_dump_bin() -> &'static str {
     env!("CARGO_BIN_EXE_env-dump")
 }
 
+/// Absolute path to the `spawn-child` fixture binary.
+pub fn spawn_child_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_spawn-child")
+}
+
 /// One per-process temp root for the whole integration suite, so test
 /// artifacts (scenario files, harness homes, env dumps) accumulate in a
 /// single directory instead of one unique directory per allocation. A

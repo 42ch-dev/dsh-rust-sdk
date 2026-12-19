@@ -22,6 +22,7 @@ include = [
     "/README.md",
     "/README.zh.md",
     "/README.i18n.yaml",
+    "/ARCHITECTURE.md",
     "/LICENSE",
 ]
 
@@ -37,6 +38,11 @@ uuid = { version = "1", features = ["v4"] }
 # kill(2), which std/tokio do not expose (tokio's start_kill is SIGKILL-only).
 # Target-gated: the crate compiles on Windows, where this dependency is unused.
 nix = { version = "0.29", features = ["signal"] }
+
+[target.'cfg(windows)'.dependencies]
+# Safe Job Object wrapper: the runtime's process tree is assigned to a
+# kill-on-close job so descendants cannot outlive the SDK or a hard close.
+win32job = "2.1"
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -57,4 +63,9 @@ test = false
 [[bin]]
 name = "env-dump"
 path = "tests/fixtures/env_dump.rs"
+test = false
+
+[[bin]]
+name = "spawn-child"
+path = "tests/fixtures/spawn_child.rs"
 test = false
