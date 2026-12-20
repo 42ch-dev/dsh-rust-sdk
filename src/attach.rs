@@ -207,7 +207,7 @@ impl AttachClient {
         let response = request
             .send()
             .await
-            .map_err(|error| AttachError::Http(format!("/connect: {error}")))?;
+            .map_err(|error| AttachError::Http(format!("/connect: {}", error.without_url())))?;
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(AttachError::Auth(
