@@ -1479,9 +1479,11 @@ async fn a_pending_session_wait_does_not_block_other_session_requests() {
 
         // `session/wait` is still awaiting its (deliberately absent)
         // response. A different request from the same session must get
-        // through instead of waiting behind the pending turn observer.
+        // through instead of waiting behind the pending turn observer. The
+        // bound is generous: it should fail a regression, not race a loaded
+        // CI runner.
         let cwd = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(10),
             session.get_working_directory(),
         )
         .await
