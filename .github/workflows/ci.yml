@@ -47,13 +47,13 @@ jobs:
         run: cargo fmt --check
 
       - name: Build
-        run: cargo build --all-targets
+        run: cargo build --all-targets --features attach
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --features attach -- -D warnings
 
       - name: Test
-        run: cargo test
+        run: cargo test --features attach
 
   # Keyless live-runtime guard (launch spec §9 item 4): installs ONE exact
   # @deepseek-ai/dsh version, caches npm, and boots the real CLI through the

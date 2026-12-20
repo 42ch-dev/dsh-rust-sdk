@@ -115,6 +115,8 @@
 //!   negotiation.)
 
 pub mod api;
+#[cfg(feature = "attach")]
+pub mod attach;
 pub mod client;
 pub mod error;
 mod platform;
@@ -123,6 +125,10 @@ pub mod runtime;
 pub mod transport;
 
 pub use api::{extract_finish_reason, DeepSeekHarness, Input, RunResult, Session};
+#[cfg(feature = "attach")]
+pub use attach::{
+    AttachClient, AttachConfig, AttachError, FollowHandle, FollowOptions, SessionSummary,
+};
 pub use client::{
     ClientTimeouts, ClosePolicy, HarnessClient, LaunchSpec, NotificationSubscription, ProcessExit,
     ProcessMonitor, ProcessStatus, StderrSubscription,
