@@ -211,7 +211,7 @@ shape.
 - The crate never downloads, bundles, installs, discovers, or vendors a runtime; runtime acquisition stays bring-your-own.
 - The crate contains no `unsafe` code; Windows Job ownership stays behind the safe `win32job` wrapper.
 - Every spawned runtime is contained in a Unix process group or a Windows kill-on-close Job Object.
-- The wire surface is the six sent request methods and four modeled notifications recorded in the wire spec; there is no mid-turn cancellation RPC, no settings/plugin/approval surface, and no restart supervisor.
+- The wire surface is the seven sent request methods and four modeled notifications recorded in the wire spec; there is no mid-turn cancellation RPC, no settings/plugin/approval surface, and no restart supervisor.
 
 ## Where it lives
 
