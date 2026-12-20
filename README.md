@@ -6,7 +6,7 @@ English | [中文](README.zh.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
-[![Tests](https://img.shields.io/badge/tests-211%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-212%20passing-brightgreen)](#testing)
 
 See the [CHANGELOG](CHANGELOG.md) for the release history, and the
 [architecture overview](.agents/specs/architecture/overview.md) for the current design and the future
