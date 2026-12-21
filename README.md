@@ -6,10 +6,11 @@ English | [中文](README.zh.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
+[![Tests](https://img.shields.io/badge/tests-238%20passing-brightgreen)](#testing)
 
 See the [CHANGELOG](CHANGELOG.md) for the release history, and the
-[architecture overview](.agents/specs/architecture/overview.md) for the current design and the future
-attach-to-a-running-DSH path.
+[architecture overview](.agents/specs/architecture/overview.md) for the current design and the
+optional attach-to-a-running-web-DSH path.
 
 Rust client SDK for the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 (DSH) runtime. The runtime is the `dsh` CLI booted under a named profile —
@@ -516,6 +517,63 @@ the per-notification callback to `Session::run` (above). For observation
 without a turn, use `Session::subscribe()` or
 `DeepSeekHarness::subscribe_session_tree()`.
 
+## Attaching to a running web harness (optional)
+
+The default crate owns its own headless runtime. With the `attach` feature it
+can also read a **DSH web application that is already running** through that
+application's loopback Remote API:
+
+```toml
+deepseek-harness-sdk = { version = "...", features = ["attach"] }
+```
+
+```rust
+use deepseek_harness_sdk::{AttachClient, AttachConfig, FollowOptions};
+use std::time::Duration;
+
+let mut client = AttachClient::connect(
+    AttachConfig::new(
+        "http://127.0.0.1:3080/",
+        "<launch token from the dsh web: URL>",
+    )
+    .with_request_timeout(Duration::from_secs(20)),
+)
+.await?;
+
+for session in client.list_sessions().await? {
+    println!("{} {:?}", session.session_id, session.cwd);
+}
+
+let mut follow = client.follow_session("session-…", FollowOptions::default()).await?;
+while let Some(frame) = follow.next().await? {
+    println!("{frame}");
+}
+follow.cancel().await?;
+client.close().await?;
+```
+
+`list_sessions` wraps `session/list`; `follow_session` opens `session/follow`
+and yields the web application's raw frames: an opening snapshot carrying the
+history window, then durable session events and (by default) the web client's
+assistant streaming frames. `FollowOptions` controls the history window and
+whether `assistantStream` is requested. A background task owns the
+authenticated `/api/remote.mux` WebSocket and answers the gateway's Ping
+heartbeat even while you are idle, so the API cookie is not revoked. Follow
+handles do not borrow the client: several streams (or `list_sessions` calls)
+can run concurrently, dropping a handle cancels that stream, and `cancel`
+consumes it. Each follow stream has a bounded frame buffer: if its consumer
+falls behind, that stream is cancelled and its handle returns
+`AttachError::StreamLagged` instead of buffering without bound or blocking the
+heartbeat. `request_timeout` bounds `/connect`, the WebSocket handshake,
+unary calls, and `close` (not opening a follow stream). The launch token is
+exchanged at `/connect` for an API cookie and is never written to disk; only plain loopback `http://` is
+accepted (a TLS listener is not supported by this adapter), proxies are
+bypassed, and the `/connect` redirect is followed only when its Mux
+`Location` stays on the same loopback host and port. The adapter is a separate
+client and does not change the meaning of `DeepSeekHarness`. The upstream
+endpoint, envelope, and heartbeat pins are in the [web Remote attach
+spec](.agents/specs/api/dsh-web-remote-attach.md).
+
 ## Environment variables
 
 The parent environment is inherited wholesale; the SDK injects or overrides
@@ -610,6 +668,16 @@ Each row names what it was and what replaces it:
   explicit skip notice and passes, so `cargo test` is green with no runtime
   and no credentials present. npm's `.cmd`/`.ps1` shims are skipped by the
   resolver, not launched.
+- `cargo test --features attach` — the local loopback mock HTTP + WebSocket
+  suite (`tests/attach_mock.rs`) covering the token exchange, security checks,
+  `session/list`, `session/follow`, concurrent streams, drop/cancel, Ping/Pong
+  keepalive, and close. CI runs both the default-feature and `--features
+  attach` gates on Ubuntu, Windows, and macOS.
+- `tests/web_attach.rs` — an environment-gated live check for the optional
+  `attach` feature (`DSH_WEB_ATTACH_URL` and `DSH_WEB_ATTACH_TOKEN`, plus the
+  optional `DSH_WEB_ATTACH_SESSION_ID`); it lists the running web sessions and
+  reads a follow snapshot, and prints an explicit skip notice when the URL or
+  token is absent or the harness reports no sessions.
 
 ## Platform support & MSRV
 
@@ -639,10 +707,13 @@ tracks the stable toolchain).
 - **No runtime binary delivery / bundling / download** — the runtime
   companion crate is a roadmap item, not part of this version. Acquire the
   runtime per [Runtime acquisition](#runtime-acquisition).
-- **Owned runtime only** — the crate cannot attach to a DSH desktop/web
-  application the user already has open, nor list/cancel its sessions. That
-  is a separate future adapter (see the [architecture overview](.agents/specs/architecture/overview.md)); the
-  current client owns its own headless SDK-profile runtime.
+- **Owned runtime by default; web attach optional** — the default crate owns
+  its headless SDK-profile runtime and cannot attach to a DSH desktop/web
+  application the user already has open. The optional `attach` feature adds
+  `AttachClient` for the web profile's loopback Remote API (`session/list` and
+  `session/follow`, including the opening snapshot and assistant streaming
+  frames), but it does not mutate sessions, attach to the desktop application,
+  or support a TLS web listener. See the [architecture overview](.agents/specs/architecture/overview.md).
 
 ## License
 

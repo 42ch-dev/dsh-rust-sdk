@@ -2,7 +2,7 @@
 
 ## Scope
 
-The map of the crate: what exists today, how a host owns a runtime, and what the future **attach to a running DSH** path must add. It leaves the normative details to the sibling specs: the process layer in [`../runtime/dsh-runtime-process-lifecycle.md`](../runtime/dsh-runtime-process-lifecycle.md), the launch/home contract in [`../runtime/dsh-runtime-launch-contract.md`](../runtime/dsh-runtime-launch-contract.md), and the wire contract in [`../api/dsh-sdk-wire-parity-surface.md`](../api/dsh-sdk-wire-parity-surface.md).
+The map of the crate: what exists today, how a host owns a runtime, and the optional **attach to a running DSH web application** adapter. It leaves the normative details to the sibling specs: the process layer in [`../runtime/dsh-runtime-process-lifecycle.md`](../runtime/dsh-runtime-process-lifecycle.md), the launch/home contract in [`../runtime/dsh-runtime-launch-contract.md`](../runtime/dsh-runtime-launch-contract.md), the stdio wire contract in [`../api/dsh-sdk-wire-parity-surface.md`](../api/dsh-sdk-wire-parity-surface.md), and the web Remote attach contract in [`../api/dsh-web-remote-attach.md`](../api/dsh-web-remote-attach.md).
 
 ## Current state
 
@@ -13,17 +13,23 @@ process booted under a named profile that speaks newline-delimited JSON-RPC 2.0
 over stdio. The crate can resolve the launch, own the child process, talk the
 protocol, and expose typed high-level turns and low-level notifications.
 
-It is not the DSH desktop/web application, and it does not speak that
-application's HTTP/WebSocket API. It cannot list, resume, cancel, or inspect
-sessions that a user created in a DSH window, and it cannot manage that
-installation's settings or plugins.
+It is not the DSH desktop application, and the default build does not speak
+any web application API. It cannot list, resume, cancel, or inspect sessions
+that a user created in a DSH window, and it cannot manage that installation's
+settings or plugins.
+
+With the optional **`attach`** Cargo feature (off by default), the crate also
+ships [`AttachClient`](../../../src/attach.rs): a separate adapter for a
+running DSH **web** application over its loopback HTTP Remote API. The default
+build keeps its stdio-only surface, and the feature never changes what
+`DeepSeekHarness` means.
 
 Two product modes are therefore separate:
 
 | Mode | Status | Owns the process? | Transport |
 |---|---|---|---|
 | **Owned runtime** (headless sdk profile) | Current | Yes | stdio JSON-RPC 2.0 |
-| **Attached DSH** (the app the user already runs) | Future | No | The DSH application API (to be designed) |
+| **Attached DSH web app** (the app the user already runs) | Optional `attach` feature | No | HTTP Remote calls + `/api/remote.mux` WebSocket |
 
 The crate's bring-your-own rule is part of this separation: this repository
 never downloads, bundles, installs, or discovers a runtime.
@@ -148,49 +154,70 @@ only abandons the local wait. Closing the harness (especially with
 The crate contains no `unsafe` code. Windows Job ownership is provided by the
 safe `win32job` wrapper behind a target-specific dependency.
 
-### Future: attach to a DSH the user already runs
+### Attach adapter (optional `attach` feature)
 
-This is deliberately not implemented in the current runtime client. The SDK
-stdio protocol lacks the operations the user-facing application needs, and the
-already-running DSH is a different process with a different transport.
+The attach adapter is a separate client, not a change of meaning for
+`DeepSeekHarness`:
 
-A future attach layer should be an additional adapter, not a change of
-meaning for `DeepSeekHarness`:
+1. **Authentication.** `AttachClient::connect` takes the running web harness's
+   loopback origin and its launch token, exchanges the token at `/connect` for
+   an API cookie, and opens the `/api/remote.mux` WebSocket. The token is used
+   only in that exchange and is never written to disk; `AttachConfig` redacts it
+   in `Debug`. Only plain `http://` loopback origins are accepted; a TLS
+   listener is deliberately outside this adapter's surface. The HTTP client
+   bypasses proxies, does not follow redirects, and only connects the Mux
+   WebSocket after the resolved `Location` is verified to stay on the same
+   loopback host and port. The token is stripped from transport error text and
+   sources. `request_timeout` bounds `/connect`, the WebSocket handshake, unary
+   calls, and graceful close.
+2. **Multiplexed session reads and heartbeat.** A background mux task owns the
+   single authenticated WebSocket and continuously reads it, answering the
+   Gateway's `Ping` frames with `Pong` even while the caller is idle (the
+   Gateway pings every 2 s by default, terminates after two missed heartbeats,
+   and revokes the API cookie when the socket closes). It routes logical
+   stream frames by `streamId` to per-stream channels. `AttachClient::list_sessions`
+   calls the web `session/list` Remote method. `AttachClient::follow_session(&self)`
+   opens the `session/follow` Remote stream, with `FollowOptions` choosing
+   whether the web client's assistant streaming frames are requested and how
+   many messages the opening snapshot carries. Follow handles do not borrow the
+   client: several follows can stay open while unary calls or more opens run.
+   `FollowHandle::next` yields raw `serde_json::Value` frames; dropping a live
+   handle enqueues a `cancel`, `FollowHandle::cancel(self)` consumes the handle
+   and reports a send failure. `AttachClient::close(&mut self)` sends a
+   WebSocket Close frame and waits for the task to stop; dropping the client
+   sends a best-effort shutdown that closes the socket. Public config, options,
+   error, and summary types are `#[non_exhaustive]`; `AttachClient` and
+   `FollowHandle` implement `Debug` with the cookie redacted, and transport
+   errors keep their source while exposing a typed timeout.
+3. **Scope.** The adapter closes the API socket when the `AttachClient` drops.
+   It does not mutate sessions, answer approvals, or resolve settings and
+   plugins; those remain future application-API work. The owned runtime's
+   stdio protocol and its sent method set are unchanged.
 
-1. **Discovery.** Find the running DSH application's endpoint and its supported
-   API surface, separate from finding a runtime binary to spawn.
-2. **Authentication.** Use the application's own loopback authentication and
-   token lifecycle. Do not reuse a stdio runtime launch or write credentials to
-   disk.
-3. **Session control.** List existing sessions, attach to one, cancel an
-   in-flight turn, answer pending approvals/user questions, and follow
-   session events. These operations live in the DSH application API, not the
-   SDK stdio protocol.
-4. **Application state.** Resolve settings, models, plugins, and profiles
-   through the application API where it exposes them.
-5. **UI bridge.** Keep the attach adapter non-blocking for the host UI, with a
-   bounded event stream and the same supervisor shape as the owned runtime.
-
-The two modes should share an application-side control surface (for example a
-`RuntimeControl` trait in the embedding app) rather than both pretending to be
-`HarnessClient`. A host can then offer:
-
-- **Start local runtime** — the owned mode in this crate; and
-- **Control running DSH** — the future attach mode, when it is available.
-
-The attach work requires an upstream DSH application API contract, loopback
-security review, and a session-cancel/approval design. None of those is a
-current public API of this crate, and none should be inferred from it.
+The upstream endpoint, envelope, heartbeat, cookie-lifecycle, and security
+pins are recorded in [`../api/dsh-web-remote-attach.md`](../api/dsh-web-remote-attach.md).
+The adapter is behind the `attach` Cargo feature; the default build keeps the
+stdio client's dependency graph. `tests/attach_mock.rs` is the local loopback
+mock HTTP + WebSocket suite (run with `cargo test --features attach`) covering
+the token exchange, security checks, list/follow, concurrency, cancel/drop,
+heartbeat, and close; `tests/web_attach.rs` is the environment-gated live check
+(`DSH_WEB_ATTACH_URL` + `DSH_WEB_ATTACH_TOKEN`, optional
+`DSH_WEB_ATTACH_SESSION_ID`) and skips explicitly when no web harness is
+running. CI runs both the default-feature and `--features attach` gates.
 
 ### Deliberate limits
 
 - No runtime installation, discovery, download, or bundling.
-- No mid-turn cancellation RPC; forced close is process-level, not turn-level.
+- No mid-turn cancellation RPC on the stdio protocol; forced close is
+  process-level, not turn-level.
 - No version negotiation; the runtime must match the documented protocol.
-- No session list, settings, plugin management, or approvals.
+- No session list, settings, plugin management, or approvals on the stdio
+  protocol. The optional `attach` feature adds web `session/list` and
+  `session/follow` reads only.
 - No protocol client-directed request handling; server requests are answered
   `-32601` by design.
-- No attach to an already-running DSH; see above.
+- No attach to the DSH desktop application; the optional adapter speaks only
+  the web profile's loopback Remote API.
 - No automatic restart supervisor; a host can use `ProcessMonitor` to observe
   exit and start a new harness.
 
@@ -212,7 +239,8 @@ shape.
 
 ## Invariants
 
-- The crate speaks the SDK stdio JSON-RPC 2.0 protocol and owns its headless SDK-profile runtime; it does not speak the DSH desktop/web application API or attach to an already-running DSH.
+- The default crate speaks the SDK stdio JSON-RPC 2.0 protocol and owns its headless SDK-profile runtime; it does not speak the DSH desktop/web application API or attach to an already-running DSH. The optional `attach` feature adds the separate `AttachClient` web adapter without changing `DeepSeekHarness` or the stdio method set.
+- The optional `attach` adapter keeps its `/api/remote.mux` socket alive with a background read loop that answers gateway heartbeats without caller polling; its wire surface, cookie lifecycle, and security pins are owned by `api/dsh-web-remote-attach.md`.
 - The crate never downloads, bundles, installs, discovers, or vendors a runtime; runtime acquisition stays bring-your-own.
 - The crate contains no `unsafe` code; Windows Job ownership stays behind the safe `win32job` wrapper.
 - Every spawned runtime is contained in a Unix process group or a Windows kill-on-close Job Object.

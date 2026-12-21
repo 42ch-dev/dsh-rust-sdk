@@ -27,6 +27,18 @@ include = [
     "/LICENSE",
 ]
 
+[features]
+default = []
+# Attach to a running DSH web application through its authenticated Remote
+# API. Off by default so the stdio runtime client stays dependency-free and
+# does not acquire a web transport unless the caller opts in.
+attach = [
+    "dep:reqwest",
+    "dep:tokio-tungstenite",
+    "dep:futures-util",
+    "tokio/net",
+]
+
 [dependencies]
 tokio = { version = "1", features = ["process", "io-util", "time", "sync", "rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }
@@ -34,6 +46,9 @@ serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.13", default-features = false, features = ["json"], optional = true }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"], optional = true }
+futures-util = { version = "0.3", optional = true }
 [target.'cfg(unix)'.dependencies]
 # Safe POSIX signal wrapper: the Unix close ladder's SIGTERM tier needs
 # kill(2), which std/tokio do not expose (tokio's start_kill is SIGKILL-only).
