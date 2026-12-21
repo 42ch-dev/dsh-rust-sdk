@@ -6,7 +6,6 @@ English | [中文](README.zh.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
-[![Tests](https://img.shields.io/badge/tests-212%20passing-brightgreen)](#testing)
 
 See the [CHANGELOG](CHANGELOG.md) for the release history, and the
 [architecture overview](.agents/specs/architecture/overview.md) for the current design and the future
@@ -288,15 +287,15 @@ empty `reasoningEffort`, so blank is dropped rather than sent.
 
 `Config::cwd` is resolved absolute and sent as `initialize.cwd`;
 `Config::runtime_cwd` sets the subprocess cwd and defaults to `cwd`.
-`Config::request_timeout` bounds every other request, including
-`session/prompt`; `None` (the default) waits indefinitely.
+`Config::request_timeout` bounds every other request except `session/wait`,
+including `session/prompt`; `None` (the default) waits indefinitely.
 
 Sessions created by `start_session` may run concurrently: the harness owns
-the spawned child behind an async reader–writer lock, ordinary requests share
-the read path, and sessions interleave at the `session/prompt` write before
-each waits on its own subscription. A pending `Session::wait()` therefore
-does not block another session's requests; only `close` / `close_with` takes
-exclusive access.
+the spawned `HarnessClient` directly with no outer lock, so ordinary `&self`
+requests run concurrently and interleave at the internal stdin write mutex
+before each waits on its own subscription or response channel. A pending
+`Session::wait()` therefore does not block another session's requests;
+`&mut self` on `close` / `close_with` statically guarantees exclusive access.
 
 ### `Session::run` — one activity interval
 
@@ -343,11 +342,12 @@ path). A panic inside the callback is a caller bug and propagates; the crate
 does not swallow it.
 
 Both waits — the receipt wait and the idle wait — are **unbounded** (Python
-parity). Every request the crate sends is bounded by a configured timeout
-(`session/prompt` and the session-lifecycle wrappers below by
-`Config::request_timeout`; `initialize` by `Config::initialize_timeout`), but
-the waits themselves are not. Callers needing a bound on a wait wrap the call
-in `tokio::time::timeout` — this bounds the local wait, not the runtime's turn.
+parity). Every request the crate sends except `session/wait` is bounded by a
+configured timeout (`session/prompt` and the session-lifecycle wrappers below
+by `Config::request_timeout`; `initialize` by `Config::initialize_timeout`),
+but the waits themselves — including `Session::wait()` — are not. Callers
+needing a bound on a wait wrap the call in `tokio::time::timeout` — this
+bounds the local wait, not the runtime's work.
 
 ### Session lifecycle, observation, and working directory
 
@@ -369,12 +369,15 @@ These high-level operations sit beside `run`:
   are unchanged.
 - `Session::id()` returns the bound session id without starting anything.
 - `DeepSeekHarness::subscribe_session_tree(root)` and `Session::subscribe()`
-  create a passive `NotificationSubscription` for the session tree, without
-  sending a prompt. Subscribe before `resume_session` to retain notifications
-  emitted during the restore.
+  synchronously create a passive `NotificationSubscription` for the session
+  tree (no `.await`), without sending a prompt. Subscribe before
+  `resume_session` to retain notifications emitted during the restore.
 - `Session::wait()` wraps `session/wait`: it waits for an already-existing
   SDK-owned session tree to stay idle and rejects an unknown id. It does not
-  create a session or start a turn.
+  create a session or start a turn, and it is intentionally unbounded by
+  `Config::request_timeout` (matching `Session::run`'s unbounded waits; wrap
+  in `tokio::time::timeout` for a local bound, which bounds only the local
+  wait, not the runtime's work).
 
 ### Session format
 
@@ -568,6 +571,11 @@ Each divergence below is deliberate and documented; a contributor must not
 5. **No `run()` convenience, no lazy start** — the crate requires an explicit
    `DeepSeekHarness::start`; Python and TypeScript can start lazily on first
    use. Non-goal, not a gap.
+6. **`session/wait` wrapper** — `Session::wait()` and
+   `HarnessClient::wait_for_session()` wrap upstream's `session/wait` request,
+   which neither reference SDK exposes publicly. The wait is intentionally
+   unbounded by `Config::request_timeout`, matching `Session::run`'s unbounded
+   waits (wrap in `tokio::time::timeout` for a local bound).
 
 ## Removed surface (v0.1 → current)
 

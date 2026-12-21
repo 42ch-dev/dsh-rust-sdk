@@ -104,6 +104,13 @@
 //! - **No `run()` convenience, no lazy start** — the crate requires an
 //!   explicit [`DeepSeekHarness::start`]; Python and the TypeScript SDK can
 //!   start lazily on first use. Non-goal, not a gap.
+//! - **`session/wait` wrapper** — [`Session::wait`] /
+//!   [`HarnessClient::wait_for_session`] wrap upstream's `session/wait`
+//!   request, which neither the Python nor the TypeScript reference SDK
+//!   exposes publicly (wire spec §1/§2/§8;
+//!   `.agents/adr/implemented/architecture/2026-12-21-session-observation-and-wait.md`).
+//!   The wait is unbounded by [`Config::request_timeout`], matching
+//!   [`Session::run`]'s unbounded receipt and idle waits.
 //!
 //! # Non-goals
 //!
