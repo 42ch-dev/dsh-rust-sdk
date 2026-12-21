@@ -56,7 +56,7 @@ Only plain loopback `http://` origins are supported by this adapter (HTTPS/WSS l
 ### 7. Tests
 
 - `tests/attach_mock.rs` is the default-off local suite (`cargo test --features attach`): it starts loopback mock HTTP + WebSocket servers and covers the token exchange (302 + cookie), 401 refusal, non-loopback/empty-token rejection, cross-origin `Location` rejection, token redaction in transport errors, `session/list` success/401/Remote error, `session/follow` snapshot/event/clean end and stream error, concurrent follows plus `list_sessions`, drop-cancel and consuming cancel, Ping/Pong keepalive while idle with a server that terminates after two missed heartbeats, `close` idempotence, drop-closes-socket, and the handshake timeout bound.
-- `tests/web_attach.rs` is the environment-gated live check (`DSH_WEB_ATTACH_URL` + `DSH_WEB_ATTACH_TOKEN`, optional `DSH_WEB_ATTACH_SESSION_ID`) and skips explicitly when the environment is absent. It never prefers a downstream project name.
+- `tests/web_attach.rs` is the environment-gated live check (`DSH_WEB_ATTACH_URL` + `DSH_WEB_ATTACH_TOKEN`, optional `DSH_WEB_ATTACH_SESSION_ID`) and skips explicitly when the environment is absent or the running harness reports no sessions. It never prefers a downstream project name.
 - The default-feature CI gates remain in place; separate `--features attach` build/clippy/test steps run alongside them.
 
 ## Invariants

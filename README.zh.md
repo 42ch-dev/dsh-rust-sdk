@@ -568,7 +568,7 @@ client.close().await?;
 - `tests/web_attach.rs` —— 可选的 `attach` feature 的环境门控实时检查
   （`DSH_WEB_ATTACH_URL` 与 `DSH_WEB_ATTACH_TOKEN`，以及可选的
   `DSH_WEB_ATTACH_SESSION_ID`）：它会列出运行中的 Web 会话并读取一次 follow
-  快照；URL 或 token 缺失时会打印显式跳过说明。
+  快照；URL 或 token 缺失，或 harness 没有任何会话时，会打印显式跳过说明。
 
 ## 平台支持与 MSRV
 

@@ -665,7 +665,7 @@ Each row names what it was and what replaces it:
   `attach` feature (`DSH_WEB_ATTACH_URL` and `DSH_WEB_ATTACH_TOKEN`, plus the
   optional `DSH_WEB_ATTACH_SESSION_ID`); it lists the running web sessions and
   reads a follow snapshot, and prints an explicit skip notice when the URL or
-  token is absent.
+  token is absent or the harness reports no sessions.
 
 ## Platform support & MSRV
 
