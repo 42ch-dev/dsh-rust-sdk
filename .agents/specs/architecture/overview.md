@@ -157,38 +157,48 @@ safe `win32job` wrapper behind a target-specific dependency.
 ### Attach adapter (optional `attach` feature)
 
 The attach adapter is a separate client, not a change of meaning for
-`DeepSeekHarness`:
+`DeepSeekHarness` (governed by
+[ADR: optional web Remote attach](../../adr/implemented/architecture/2026-12-21-optional-web-remote-attach.md)):
 
 1. **Authentication.** `AttachClient::connect` takes the running web harness's
    loopback origin and its launch token, exchanges the token at `/connect` for
    an API cookie, and opens the `/api/remote.mux` WebSocket. The token is used
    only in that exchange and is never written to disk; `AttachConfig` redacts it
-   in `Debug`. Only plain `http://` loopback origins are accepted; a TLS
-   listener is deliberately outside this adapter's surface. The HTTP client
-   bypasses proxies, does not follow redirects, and only connects the Mux
-   WebSocket after the resolved `Location` is verified to stay on the same
-   loopback host and port. The token is stripped from transport error text and
-   sources. `request_timeout` bounds `/connect`, the WebSocket handshake, unary
-   calls, and graceful close.
+   in `Debug`. Only plain `http://` loopback origins with no userinfo and a
+   non-empty token are accepted (userinfo and empty tokens are rejected before
+   `/connect` is sent); a TLS listener is deliberately outside this adapter's
+   surface. The HTTP client bypasses proxies, does not follow redirects, and
+   only connects the Mux WebSocket after the resolved `Location` is verified to
+   stay on the same loopback host and port. The token is stripped from transport
+   error text and sources. `request_timeout` bounds `/connect`, the WebSocket
+   handshake, unary calls, and graceful close (opening or reading a follow
+   stream is not bounded by it).
 2. **Multiplexed session reads and heartbeat.** A background mux task owns the
    single authenticated WebSocket and continuously reads it, answering the
    Gateway's `Ping` frames with `Pong` even while the caller is idle (the
    Gateway pings every 2 s by default, terminates after two missed heartbeats,
    and revokes the API cookie when the socket closes). It routes logical
-   stream frames by `streamId` to per-stream channels. `AttachClient::list_sessions`
-   calls the web `session/list` Remote method. `AttachClient::follow_session(&self)`
-   opens the `session/follow` Remote stream, with `FollowOptions` choosing
-   whether the web client's assistant streaming frames are requested and how
-   many messages the opening snapshot carries. Follow handles do not borrow the
+   stream frames by `streamId` to bounded 256-frame per-stream channels using
+   `try_send`; if a consumer falls behind, only that lagging stream is removed,
+   cancelled, and failed with `AttachError::StreamLagged`, keeping heartbeats
+   and sibling streams responsive. `AttachClient::list_sessions` calls the web
+   `session/list` Remote method. `AttachClient::follow_session(&self)` opens
+   the `session/follow` Remote stream, with `FollowOptions` choosing whether
+   the web client's assistant streaming frames are requested and how many
+   messages the opening snapshot carries. Follow handles do not borrow the
    client: several follows can stay open while unary calls or more opens run.
-   `FollowHandle::next` yields raw `serde_json::Value` frames; dropping a live
-   handle enqueues a `cancel`, `FollowHandle::cancel(self)` consumes the handle
-   and reports a send failure. `AttachClient::close(&mut self)` sends a
-   WebSocket Close frame and waits for the task to stop; dropping the client
-   sends a best-effort shutdown that closes the socket. Public config, options,
-   error, and summary types are `#[non_exhaustive]`; `AttachClient` and
-   `FollowHandle` implement `Debug` with the cookie redacted, and transport
-   errors keep their source while exposing a typed timeout.
+   `FollowHandle::next` yields raw `serde_json::Value` frames and wakes with
+   `AttachError::Closed` or `AttachError::WebSocket` when the client closes or
+   the socket terminates; dropping a live handle enqueues a `cancel`, and
+   `FollowHandle::cancel(self)` consumes the handle (a no-op after a clean end
+   or lag cancellation). `AttachClient::close(&mut self)` sends a WebSocket
+   Close frame and waits for the task to stop; dropping the client sends a
+   best-effort shutdown whose Close write plus flush is bounded to two seconds
+   so a stalled peer cannot leak the task. Public config, options, error, and
+   summary types are `#[non_exhaustive]`; `AttachClient` and `FollowHandle`
+   implement `Debug` with the cookie redacted, and transport errors keep their
+   source while exposing typed `Timeout`, `Closed`, and `StreamLagged`
+   variants.
 3. **Scope.** The adapter closes the API socket when the `AttachClient` drops.
    It does not mutate sessions, answer approvals, or resolve settings and
    plugins; those remain future application-API work. The owned runtime's
@@ -248,8 +258,9 @@ shape.
 
 ## Where it lives
 
-- Implementation: `src/lib.rs`, `src/api.rs`, `src/runtime.rs`, `src/platform.rs`, `src/client/`, `src/protocol.rs`, `src/transport.rs`.
-- Specs: [`../runtime/dsh-runtime-launch-contract.md`](../runtime/dsh-runtime-launch-contract.md), [`../api/dsh-sdk-wire-parity-surface.md`](../api/dsh-sdk-wire-parity-surface.md), [`../runtime/dsh-runtime-process-lifecycle.md`](../runtime/dsh-runtime-process-lifecycle.md).
+- Implementation: `src/lib.rs`, `src/api.rs`, `src/attach.rs` (behind `#[cfg(feature = "attach")]`), `src/runtime.rs`, `src/platform.rs`, `src/client/`, `src/protocol.rs`, `src/transport.rs`.
+- Specs: [`../runtime/dsh-runtime-launch-contract.md`](../runtime/dsh-runtime-launch-contract.md), [`../api/dsh-sdk-wire-parity-surface.md`](../api/dsh-sdk-wire-parity-surface.md), [`../api/dsh-web-remote-attach.md`](../api/dsh-web-remote-attach.md), [`../runtime/dsh-runtime-process-lifecycle.md`](../runtime/dsh-runtime-process-lifecycle.md).
+- ADRs: [`../../adr/implemented/architecture/2026-12-21-session-observation-and-wait.md`](../../adr/implemented/architecture/2026-12-21-session-observation-and-wait.md), [`../../adr/implemented/architecture/2026-12-21-optional-web-remote-attach.md`](../../adr/implemented/architecture/2026-12-21-optional-web-remote-attach.md).
 - Tests: `tests/` integration suite and `tests/fixtures/`.
 
 ## Change obligations

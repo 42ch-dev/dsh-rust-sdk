@@ -6,7 +6,6 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#平台支持与-msrv)
-[![Tests](https://img.shields.io/badge/tests-238%20passing-brightgreen)](#测试)
 
 发布历史见 [CHANGELOG](CHANGELOG.md)；当前设计与可选的接入已运行 Web DSH 的路径见
 [架构总览](.agents/specs/architecture/overview.md)。
@@ -44,9 +43,9 @@ deepseek-harness-sdk = "*"
 
 版本由你选择（`cargo search deepseek-harness-sdk` 或
 [crates.io 页面](https://crates.io/crates/deepseek-harness-sdk) 可查最新版）。
-crate 处于预发布线时，裸的 `cargo add deepseek-harness-sdk` 可能不会解析到
-最新的预发布版本——需要时请显式指定（例如
-`cargo add deepseek-harness-sdk@0.1.0-alpha`）。`0.1.0` 之前 API 仍可能变化。
+如需安装预发布标签（`-alpha` / `-rc`），请显式指定版本（例如
+`cargo add deepseek-harness-sdk@<version>`），因为裸的 `cargo add` 会选择最新
+的稳定 `0.x` 版本。本 crate 处于 `0.x` 阶段，`1.0` 之前 API 仍可能变化。
 
 首次运行前的两个前置条件：一个 DSH 运行时（见
 [运行时获取](#运行时获取)）与模型凭据（环境变量 `DEEPSEEK_API_KEY`，或
@@ -489,7 +488,7 @@ follow.cancel().await?;
 client.close().await?;
 ```
 
-`list_sessions` 封装 `session/list`；`follow_session` 打开 `session/follow`，并逐帧交出 Web 应用的原始帧：带历史窗口的初始快照，之后是持久会话事件，以及（默认开启的）Web 客户端的助手流式帧。`FollowOptions` 控制历史窗口与是否请求 `assistantStream`。后台任务独占已认证的 `/api/remote.mux` WebSocket，并在调用方空闲时也会应答网关的 Ping 心跳，因此 API cookie 不会被吊销。follow 句柄不借用客户端：多个流（或 `list_sessions` 调用）可以并发运行，丢弃句柄会取消对应流，`cancel` 会消耗句柄。每个 follow 流都有有界帧缓冲：若消费方处理不过来，该流会被取消，其句柄返回 `AttachError::StreamLagged`，而不会无限缓存或阻塞心跳。`request_timeout` 约束 `/connect`、WebSocket 握手、一元调用与 `close`（不约束打开 follow 流）。启动 token 只在 `/connect` 交换为 API cookie，绝不写入磁盘；只接受普通回环 `http://`（此适配器不支持 TLS 监听器），HTTP 客户端绕过代理，且仅当 `/connect` 重定向的 Mux `Location` 仍位于同一回环主机与端口时才继续连接。适配器是一个独立客户端，不改变 `DeepSeekHarness` 的含义。上游的端点、信封与心跳固定项见 [Web Remote attach 规格](.agents/specs/api/dsh-web-remote-attach.md)。
+`list_sessions` 封装 `session/list`；`follow_session` 打开 `session/follow`，并逐帧交出 Web 应用的原始帧：带历史窗口的初始快照，之后是持久会话事件，以及（默认开启的）Web 客户端的助手流式帧。`FollowOptions` 控制历史窗口与是否请求 `assistantStream`。后台任务独占已认证的 `/api/remote.mux` WebSocket，并在调用方空闲时也会应答网关的 Ping 心跳，因此 API cookie 不会被吊销。follow 句柄不借用客户端：多个流（或 `list_sessions` 调用）可以并发运行，丢弃句柄会取消对应流，`cancel` 会消耗句柄。每个 follow 流都有有界帧缓冲：若消费方处理不过来，该流会被取消，其句柄返回 `AttachError::StreamLagged`，而不会无限缓存或阻塞心跳。`request_timeout` 约束 `/connect`、WebSocket 握手、一元调用与 `close`（不约束打开 follow 流）。启动 token 只在 `/connect` 交换为 API cookie，绝不写入磁盘；只接受不含 userinfo 的普通回环 `http://`（此适配器不支持 TLS 监听器），HTTP 客户端绕过代理，且仅当 `/connect` 重定向的 Mux `Location` 仍位于同一回环主机与端口时才继续连接。适配器是一个独立客户端，不改变 `DeepSeekHarness` 的含义。上游的端点、信封与心跳固定项见 [Web Remote attach 规格](.agents/specs/api/dsh-web-remote-attach.md)，架构决策见 [Web Remote attach ADR](.agents/adr/implemented/architecture/2026-12-21-optional-web-remote-attach.md)。
 
 ## 环境变量
 
@@ -575,9 +574,11 @@ client.close().await?;
   因此没有运行时与凭据时 `cargo test` 也是绿的。解析器会跳过 npm 的
   `.cmd`/`.ps1` 垫片，而不会启动它们。
 - `cargo test --features attach` —— 本地回环 HTTP + WebSocket 模拟套件
-  （`tests/attach_mock.rs`），覆盖 token 交换、安全检查、`session/list`、
-  `session/follow`、并发流、丢弃/取消、Ping/Pong 保活与关闭。CI 在 Ubuntu、
-  Windows 与 macOS 上同时运行默认 feature 与 `--features attach` 门禁。
+  （`tests/attach_mock.rs`），覆盖 token 交换、安全检查（含 base URL userinfo
+  与跨源拒绝）、`session/list`、`session/follow`、并发流、有界滞后取消、
+  丢弃/取消、挂起 `next` 唤醒、Ping/Pong 保活与关闭。CI 在 Ubuntu、Windows 与
+  macOS 上同时运行默认 feature 与 `--features attach` 门禁，并执行 ADR/specs
+  文档规范 lint。
 - `tests/web_attach.rs` —— 可选的 `attach` feature 的环境门控实时检查
   （`DSH_WEB_ATTACH_URL` 与 `DSH_WEB_ATTACH_TOKEN`，以及可选的
   `DSH_WEB_ATTACH_SESSION_ID`）：它会列出运行中的 Web 会话并读取一次 follow
@@ -593,8 +594,8 @@ MSRV：当前 stable Rust（`Cargo.toml` 未固定最低版本；本 crate 跟�
 
 ## 已知限制
 
-- **预发布软件** —— 在运行时协议稳定之前，crate 以预发布版本发布；
-  `0.1.0` 之前 API 仍可能变化。真实运行时测试按环境门控（见
+- **预发布软件** —— 在运行时协议稳定之前，crate 以预发布 `0.x` 版本发布；
+  `1.0` 之前 API 仍可能变化。真实运行时测试按环境门控（见
   [测试](#测试)）；协议正确性由 fake-runtime 套件承担。
 - **不支持中途取消** —— 线上协议没有 session-close / cancel RPC。
   `Session::run` 会一直等到根会话上报 `idle`；中途关闭 harness 会放弃

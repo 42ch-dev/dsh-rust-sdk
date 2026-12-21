@@ -17,14 +17,15 @@
 //! that leak into the public API. [`RunResult`] mirrors Python's five fields
 //! exactly (`session_id`, `final_response`, `finish_reason`, `events`,
 //! `notifications`) — there is no `session_root`, which upstream removed and
-//! asserts its absence. The TypeScript SDK's `RunResult` lacks
-//! `finish_reason`. Rust intentionally follows Python, not TypeScript:
+//! asserts its absence. TypeScript's `RunResult` carries the same fields under
+//! camelCase names, including `finishReason: string | null`; Rust follows
+//! Python's snake_case five-field set:
 //!
 //! | Field | Python | TypeScript | Rust (this crate) |
 //! |---|---|---|---|
 //! | `session_id` / `sessionId` | yes | yes | [`RunResult::session_id`] |
 //! | `final_response` / `finalResponse` | yes | yes | [`RunResult::final_response`] |
-//! | `finish_reason` | yes | no | [`RunResult::finish_reason`] |
+//! | `finish_reason` / `finishReason` | yes | yes | [`RunResult::finish_reason`] |
 //! | `events` (root session only) | yes | yes | [`RunResult::events`] |
 //! | `notifications` (root + descendants) | yes | yes | [`RunResult::notifications`] |
 //! | `session_root` | no (removed) | no | does not exist |
@@ -82,7 +83,9 @@
 //! `AttachConfig`) that reads a DSH web application the user already runs over
 //! its loopback HTTP Remote API and authenticated `/api/remote.mux` WebSocket;
 //! it does not change `DeepSeekHarness` or the stdio method set. See
-//! `.agents/specs/architecture/overview.md`.
+//! `.agents/specs/architecture/overview.md`,
+//! `.agents/specs/api/dsh-web-remote-attach.md`, and
+//! `.agents/adr/implemented/architecture/2026-12-21-optional-web-remote-attach.md`.
 //!
 //! # Deliberate divergences
 //!

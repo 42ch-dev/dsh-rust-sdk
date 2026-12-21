@@ -78,7 +78,7 @@ pub enum Error {
     /// No runtime binary could be resolved: no `dsh_bin` and no non-empty
     /// `DSH_RUNTIME_BIN` (spec §7). Reserved for unresolved acquisition
     /// (spec §8); a configured program that fails to spawn is
-    /// [`Error::Io`](Error::Io).
+    /// [`Error::Io`].
     #[error("no runtime binary could be resolved: {0}")]
     RuntimeNotFound(String),
 
