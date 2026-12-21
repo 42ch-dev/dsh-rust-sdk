@@ -1479,14 +1479,20 @@ async fn a_pending_session_wait_does_not_block_other_session_requests() {
         }
 
         // `session/wait` is still awaiting its (deliberately absent)
-        // response. A different request from the same session must get
-        // through instead of waiting behind the pending turn observer. The
-        // bound is generous: it should fail a regression, not race a loaded
-        // CI runner.
-        let cwd = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            session.get_working_directory(),
-        )
+        // response. Keep polling `wait` alongside the second request: the
+        // `select!` above can exit on the `idle` notification as soon as the
+        // child reads the newline, while `wait` is still completing
+        // `write_frame`'s final `flush().await` under the stdin mutex.
+        // Polling both concurrently lets `wait` release the stdin lock and
+        // still fails if a regression holds an outer lock across the wait.
+        let cwd = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                result = &mut wait => {
+                    panic!("session/wait completed before the runtime answered: {result:?}")
+                }
+                result = session.get_working_directory() => result,
+            }
+        })
         .await
         .expect("a pending Session::wait must not block other session requests")
         .expect("the working-directory request succeeds");
