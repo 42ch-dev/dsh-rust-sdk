@@ -1213,7 +1213,7 @@ async fn resume_session_emits_the_wire_request_and_accepts_the_empty_result() {
         respond(json!({})),
         exit(0),
     ];
-    let mut runtime = fake_client(&script);
+    let runtime = fake_client(&script);
     runtime
         .client
         .resume_session("s-1")
@@ -1230,7 +1230,7 @@ async fn resume_session_propagates_a_json_rpc_error() {
         respond_error(-32000, "unknown SDK session", None),
         exit(0),
     ];
-    let mut runtime = fake_client(&script);
+    let runtime = fake_client(&script);
     match runtime
         .client
         .resume_session("s-2")
@@ -1257,7 +1257,7 @@ async fn working_directory_get_emits_the_wire_request_and_returns_the_cwd() {
         respond(json!({"cwd": "/work/tree"})),
         exit(0),
     ];
-    let mut runtime = fake_client(&script);
+    let runtime = fake_client(&script);
     let cwd = runtime
         .client
         .get_working_directory("s-3")
@@ -1276,7 +1276,7 @@ async fn working_directory_set_carries_the_path_and_returns_the_validated_cwd() 
         respond(json!({"cwd": "/work/tree/sub/dir"})),
         exit(0),
     ];
-    let mut runtime = fake_client(&script);
+    let runtime = fake_client(&script);
     let cwd = runtime
         .client
         .set_working_directory("s-4", "sub/dir")
@@ -1295,7 +1295,7 @@ async fn working_directory_shape_mismatch_is_sdk_protocol_naming_the_method() {
         respond(json!({"directory": "/work/tree"})),
         exit(0),
     ];
-    let mut get_runtime = fake_client(&get_script);
+    let get_runtime = fake_client(&get_script);
     match get_runtime
         .client
         .get_working_directory("s-5")
@@ -1314,7 +1314,7 @@ async fn working_directory_shape_mismatch_is_sdk_protocol_naming_the_method() {
         respond(json!({"directory": "/work/tree"})),
         exit(0),
     ];
-    let mut set_runtime = fake_client(&set_script);
+    let set_runtime = fake_client(&set_script);
     match set_runtime
         .client
         .set_working_directory("s-5", "sub")
@@ -1372,5 +1372,125 @@ async fn resume_session_returns_a_handle_bound_to_the_resumed_id() {
             .expect("set delegates to the client"),
         "/work/tree/sub"
     );
+    h.close().await.expect("clean close");
+}
+
+#[tokio::test]
+async fn passive_subscription_and_session_wait_do_not_prompt() {
+    // The session-control UI needs to observe a known session and wait for it
+    // to become idle without sending a prompt. The script has no
+    // `session/prompt` expectation, so crossing that boundary would fail the
+    // peer immediately. Both the pre-resume root subscription and the
+    // per-Session subscription must observe the `session/status` notification.
+    let script = [
+        expect("initialize"),
+        respond(server_info_result()),
+        expect_params("session/resume", json!({"sessionId": ROOT_SESSION})),
+        respond(json!({})),
+        expect_params("session/wait", json!({"sessionId": ROOT_SESSION})),
+        emit("session.status", idle(ROOT_SESSION)),
+        respond(json!({})),
+        exit(0),
+    ];
+    let mut h = harness(&script).await;
+
+    let mut root_subscription = h.subscribe_session_tree(ROOT_SESSION).await;
+    let session = h
+        .resume_session(ROOT_SESSION)
+        .await
+        .expect("resume succeeds");
+    assert_eq!(session.id(), ROOT_SESSION);
+
+    let generated = h.start_session(None);
+    assert!(
+        generated.id().starts_with("session-"),
+        "the default id keeps the Python `session-<hex>` shape"
+    );
+
+    let mut session_subscription = session.subscribe().await;
+    session.wait().await.expect("wait returns after idle");
+
+    let from_root =
+        tokio::time::timeout(std::time::Duration::from_secs(2), root_subscription.recv())
+            .await
+            .expect("root subscription received a notification")
+            .expect("root subscription is open");
+    let from_session = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        session_subscription.recv(),
+    )
+    .await
+    .expect("session subscription received a notification")
+    .expect("session subscription is open");
+    assert_eq!(from_root.method, "session.status");
+    assert_eq!(from_session.method, "session.status");
+    assert_eq!(
+        from_root.payload.get("status").and_then(Value::as_str),
+        Some("idle")
+    );
+
+    h.close().await.expect("clean close");
+}
+
+#[tokio::test]
+async fn a_pending_session_wait_does_not_block_other_session_requests() {
+    // Regression for the high-level client lock: `Session::wait` awaits the
+    // runtime's response while `session/wait` is in flight. Another request
+    // on the same harness must still reach the runtime. The script expects
+    // `session/wait` first, emits the idle notification that proves the
+    // request arrived, and only then expects the working-directory request,
+    // so this scenario cannot pass if one session's wait holds an exclusive
+    // guard over the shared client.
+    let script = [
+        expect("initialize"),
+        respond(server_info_result()),
+        expect_params("session/wait", json!({"sessionId": ROOT_SESSION})),
+        emit("session.status", idle(ROOT_SESSION)),
+        expect_params(
+            "session/working-directory/get",
+            json!({"sessionId": ROOT_SESSION}),
+        ),
+        respond(json!({"cwd": "/work/tree"})),
+        expect("shutdown"),
+        respond(json!({})),
+        exit(0),
+    ];
+    let mut h = harness(&script).await;
+    let mut subscription = h.subscribe_session_tree(ROOT_SESSION).await;
+    let session = h.start_session(Some(ROOT_SESSION.to_string()));
+
+    {
+        let wait = session.wait();
+        tokio::pin!(wait);
+        // Drive the wait until the runtime has received `session/wait`.
+        tokio::select! {
+            result = &mut wait => {
+                panic!("session/wait completed before the runtime answered: {result:?}")
+            }
+            notification = subscription.recv() => {
+                let notification = notification.expect("the root subscription stays open");
+                assert_eq!(notification.method, "session.status");
+                assert_eq!(
+                    notification.payload.get("status").and_then(Value::as_str),
+                    Some("idle")
+                );
+            }
+        }
+
+        // `session/wait` is still awaiting its (deliberately absent)
+        // response. A different request from the same session must get
+        // through instead of waiting behind the pending turn observer. The
+        // bound is generous: it should fail a regression, not race a loaded
+        // CI runner.
+        let cwd = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            session.get_working_directory(),
+        )
+        .await
+        .expect("a pending Session::wait must not block other session requests")
+        .expect("the working-directory request succeeds");
+        assert_eq!(cwd, "/work/tree");
+    }
+
     h.close().await.expect("clean close");
 }

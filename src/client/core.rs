@@ -18,7 +18,7 @@ use crate::error::Error;
 use crate::platform::ProcessGuard;
 use crate::protocol::{
     ContentBlock, InitializeParams, InitializeResult, ServerInfo, SessionPromptParams,
-    SessionPromptResult, SessionResumeParams, SessionWorkingDirectoryParams,
+    SessionPromptResult, SessionResumeParams, SessionWaitParams, SessionWorkingDirectoryParams,
     SessionWorkingDirectoryResult, SessionWorkingDirectorySetParams,
 };
 use crate::transport::{write_frame, JsonRpcLineTransport};
@@ -556,7 +556,7 @@ impl HarnessClient {
     /// A `session_id` unknown to the runtime lazily creates the agent+session
     /// pair. A response without a string `messageId` is a protocol error.
     pub async fn session_prompt(
-        &mut self,
+        &self,
         session_id: impl Into<String>,
         blocks: Vec<ContentBlock>,
     ) -> Result<String, Error> {
@@ -582,11 +582,27 @@ impl HarnessClient {
     /// already-open/opening session is an error response — surfaced here as
     /// [`Error::JsonRpc`], not a transport failure. The result body is
     /// `Record<string, never>`, so it is never parsed: `{}` is success.
-    pub async fn resume_session(&mut self, session_id: impl Into<String>) -> Result<(), Error> {
+    pub async fn resume_session(&self, session_id: impl Into<String>) -> Result<(), Error> {
         let params = SessionResumeParams {
             session_id: session_id.into(),
         };
         self.request("session/resume", Some(serde_json::to_value(params)?))
+            .await?;
+        Ok(())
+    }
+
+    /// Wait for a session's owned tree to become idle.
+    ///
+    /// Upstream `session/wait` (`packages/sdk/server/src/server.ts` at
+    /// `dsh-v0.3.0-rc.3`): the runtime observes an existing SDK-owned session.
+    /// An unknown or retired id is an error response ([`Error::JsonRpc`]),
+    /// never a newly created session. The result body is `{}` on success.
+    /// A later waking input can still resume the session after this resolves.
+    pub async fn wait_for_session(&self, session_id: impl Into<String>) -> Result<(), Error> {
+        let params = SessionWaitParams {
+            session_id: session_id.into(),
+        };
+        self.request("session/wait", Some(serde_json::to_value(params)?))
             .await?;
         Ok(())
     }
@@ -600,7 +616,7 @@ impl HarnessClient {
     /// returned as `{cwd}`. A response without that string is a protocol
     /// error.
     pub async fn get_working_directory(
-        &mut self,
+        &self,
         session_id: impl Into<String>,
     ) -> Result<String, Error> {
         let params = SessionWorkingDirectoryParams {
@@ -627,7 +643,7 @@ impl HarnessClient {
     /// session origin and permissions are unchanged. Returns the validated
     /// absolute directory carried as `{cwd}`.
     pub async fn set_working_directory(
-        &mut self,
+        &self,
         session_id: impl Into<String>,
         path: impl Into<String>,
     ) -> Result<String, Error> {
