@@ -258,13 +258,13 @@ harness 主目录遵循**运行时自身的优先级**，从高到低：
 
 `Config::cwd` 会被解析为绝对路径并以 `initialize.cwd` 发送；
 `Config::runtime_cwd` 设置子进程工作目录，默认取 `cwd`。
-`Config::request_timeout` 约束其余每一个请求，包括 `session/prompt`；
-`None`（默认值）表示无限等待。
+`Config::request_timeout` 约束除 `session/wait` 之外的其余每一个请求，包括
+`session/prompt`；`None`（默认值）表示无限等待。
 
-`start_session` 创建的会话可以并发运行：harness 在异步读写锁后持有拉起的
-子进程，普通请求共享读路径，各会话在 `session/prompt` 写入处交错，然后各自
-在自己的订阅上等待。因此挂起的 `Session::wait()` 不会阻塞其他会话的请求；
-只有 `close` / `close_with` 需要独占访问。
+`start_session` 创建的会话可以并发运行：harness 直接持有 `HarnessClient`
+而无需外层锁，普通 `&self` 请求并发执行并在内部 stdin 写互斥锁处交错，然后
+各自在自己的订阅或响应通道上等待。因此挂起的 `Session::wait()` 不会阻塞其他
+会话的请求；`close` / `close_with` 上的 `&mut self` 静态保证独占访问。
 
 ### `Session::run` —— 一次活动区间
 
@@ -304,7 +304,12 @@ pub async fn run(
 且附加的（传 `None` 与普通 run 路径行为完全一致）。回调内 panic 属调用方
 缺陷，会向外传播；crate 不会吞掉它。
 
-两段等待——等回执与等 idle——都是**无界**的（Python 对齐）。crate 发出的每个请求都受所配置的超时约束（`session/prompt` 与下文的会话生命周期包装方法受 `Config::request_timeout` 约束；`initialize` 受 `Config::initialize_timeout` 约束），但两段等待本身不受约束。需要为等待设置边界的调用方请用 `tokio::time::timeout` 包住该调用——这只约束本地等待，不约束运行时侧的执行。
+两段等待——等回执与等 idle——都是**无界**的（Python 对齐）。crate 发出的除
+`session/wait` 之外的每个请求都受所配置的超时约束（`session/prompt` 与下文的
+会话生命周期包装方法受 `Config::request_timeout` 约束；`initialize` 受
+`Config::initialize_timeout` 约束），但等待本身——包括 `Session::wait()`——不受
+约束。需要为等待设置边界的调用方请用 `tokio::time::timeout` 包住该调用——这
+只约束本地等待，不约束运行时侧的工作。
 
 ### 会话生命周期、观察与工作目录
 
@@ -322,10 +327,13 @@ pub async fn run(
   后的绝对结果。相对 `path` 相对于会话当前目录解析；会话来源与权限不变。
 - `Session::id()` 返回绑定的会话 id，不会启动任何内容。
 - `DeepSeekHarness::subscribe_session_tree(root)` 与 `Session::subscribe()`
-  为该会话树创建被动的 `NotificationSubscription`，不发送 prompt。在
-  `resume_session` 之前订阅，才能保留恢复期间产生的通知。
+  同步地为该会话树创建被动的 `NotificationSubscription`（无需 `.await`），
+  不发送 prompt。在 `resume_session` 之前订阅，才能保留恢复期间产生的通知。
 - `Session::wait()` 包装 `session/wait`：等待一个已存在的 SDK 会话树保持
-  idle，并拒绝未知 id。它不会创建会话或启动回合。
+  idle，并拒绝未知 id。它不会创建会话或启动回合，且刻意不受
+  `Config::request_timeout` 约束（与 `Session::run` 的无界等待一致；需要本地
+  上限时用 `tokio::time::timeout` 包住该调用——这只约束本地等待，不约束运行
+  时侧的工作）。
 
 ### 会话格式
 
@@ -529,6 +537,11 @@ client.close().await?;
 5. **无 `run()` 便捷方法、无惰性启动** —— crate 要求显式
    `DeepSeekHarness::start`；Python 与 TypeScript 可以在首次使用时惰性
    启动。非目标，不是缺口。
+6. **`session/wait` 包装** —— `Session::wait()` 与
+   `HarnessClient::wait_for_session()` 包装上游的 `session/wait` 请求，两个
+   参考 SDK 均未公开暴露该请求。该等待刻意不受 `Config::request_timeout`
+   约束，与 `Session::run` 的无界等待一致（需要本地上限时用
+   `tokio::time::timeout` 包住）。
 
 ## 移除表面（v0.1 → 当前）
 

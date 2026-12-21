@@ -79,10 +79,15 @@ pub struct ClientTimeouts {
     /// carries the Python-parity 30 s default and is copied here by
     /// [`DeepSeekHarness::start`](crate::api::DeepSeekHarness::start).
     pub initialize_timeout: Option<Duration>,
-    /// Per-request response deadline. `None` waits indefinitely (the Python
-    /// SDK default). There is no wire-level cancellation: on timeout the
-    /// client abandons the wait and removes the pending entry, while the
-    /// server-side work still runs until close.
+    /// Per-request response deadline for ordinary requests
+    /// ([`HarnessClient::request`], `session/prompt`, `session/resume`, and
+    /// `session/working-directory/get` / `set`). `None` waits indefinitely
+    /// (the Python SDK default). `initialize` uses
+    /// [`ClientTimeouts::initialize_timeout`], cooperative `shutdown` is
+    /// bounded by [`ClientTimeouts::shutdown_timeout`], and `session/wait`
+    /// waits unboundedly to match `Session::run`. There is no wire-level
+    /// cancellation: on timeout the client abandons the wait and removes the
+    /// pending entry, while the server-side work still runs until close.
     pub request_timeout: Option<Duration>,
     /// Bound for the cooperative `shutdown` request during [`HarnessClient::close`].
     pub shutdown_timeout: Duration,
@@ -598,12 +603,24 @@ impl HarnessClient {
     /// An unknown or retired id is an error response ([`Error::JsonRpc`]),
     /// never a newly created session. The result body is `{}` on success.
     /// A later waking input can still resume the session after this resolves.
+    ///
+    /// This request is intentionally **unbounded** by
+    /// [`ClientTimeouts::request_timeout`], matching
+    /// [`Session::run`](crate::api::Session::run)'s unbounded receipt and idle
+    /// waits. Callers wanting a deadline should wrap the call in
+    /// `tokio::time::timeout` — that bounds only the local wait, not the
+    /// runtime's work.
     pub async fn wait_for_session(&self, session_id: impl Into<String>) -> Result<(), Error> {
         let params = SessionWaitParams {
             session_id: session_id.into(),
         };
-        self.request("session/wait", Some(serde_json::to_value(params)?))
-            .await?;
+        self.request_with_timeout(
+            "session/wait",
+            Some(serde_json::to_value(params)?),
+            None,
+            None,
+        )
+        .await?;
         Ok(())
     }
 
