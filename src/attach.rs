@@ -299,7 +299,7 @@ enum StreamEvent {
 
 struct StreamSlot {
     sender: StreamSender,
-    lagged: AtomicBool,
+    lagged: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -648,9 +648,10 @@ impl AttachClient {
         }
         let stream_id = Uuid::new_v4().simple().to_string();
         let (events_tx, events_rx) = mpsc::channel(STREAM_BUFFER_CAPACITY);
+        let lagged = Arc::new(AtomicBool::new(false));
         let slot = Arc::new(StreamSlot {
             sender: events_tx,
-            lagged: AtomicBool::new(false),
+            lagged: Arc::clone(&lagged),
         });
         {
             let mut state = self.shared.lock();
@@ -668,7 +669,7 @@ impl AttachClient {
         Ok(FollowHandle {
             stream_id,
             events: events_rx,
-            slot,
+            lagged,
             shared: Arc::clone(&self.shared),
             ended: false,
             cancelled: false,
@@ -775,7 +776,7 @@ impl AttachClient {
 pub struct FollowHandle {
     stream_id: String,
     events: mpsc::Receiver<StreamEvent>,
-    slot: Arc<StreamSlot>,
+    lagged: Arc<AtomicBool>,
     shared: Arc<AttachShared>,
     ended: bool,
     cancelled: bool,
@@ -809,7 +810,7 @@ impl FollowHandle {
         if self.ended {
             return Ok(None);
         }
-        if self.slot.lagged.load(Ordering::Acquire) {
+        if self.lagged.load(Ordering::Acquire) {
             self.ended = true;
             return Err(AttachError::StreamLagged {
                 capacity: STREAM_BUFFER_CAPACITY,
@@ -817,7 +818,7 @@ impl FollowHandle {
         }
         match self.events.recv().await {
             Some(event) => {
-                if self.slot.lagged.load(Ordering::Acquire) {
+                if self.lagged.load(Ordering::Acquire) {
                     self.ended = true;
                     return Err(AttachError::StreamLagged {
                         capacity: STREAM_BUFFER_CAPACITY,
@@ -837,6 +838,11 @@ impl FollowHandle {
             }
             None => {
                 self.ended = true;
+                if self.lagged.load(Ordering::Acquire) {
+                    return Err(AttachError::StreamLagged {
+                        capacity: STREAM_BUFFER_CAPACITY,
+                    });
+                }
                 Err(self.shared.terminal_error())
             }
         }
@@ -853,7 +859,7 @@ impl FollowHandle {
     /// owning client's socket is no longer available to send the cancel frame,
     /// or a serialization error if the frame cannot be encoded.
     pub async fn cancel(mut self) -> Result<(), AttachError> {
-        if self.ended || self.slot.lagged.load(Ordering::Acquire) {
+        if self.ended || self.lagged.load(Ordering::Acquire) {
             return Ok(());
         }
         self.cancelled = true;
@@ -867,7 +873,7 @@ impl FollowHandle {
 impl Drop for FollowHandle {
     fn drop(&mut self) {
         self.shared.remove_stream(&self.stream_id);
-        if self.cancelled || self.ended || self.slot.lagged.load(Ordering::Acquire) {
+        if self.cancelled || self.ended || self.lagged.load(Ordering::Acquire) {
             return;
         }
         let frame = json!({ "type": "cancel", "streamId": self.stream_id });
@@ -987,8 +993,9 @@ fn dispatch_stream_text(text: &str, shared: &AttachShared) -> Result<(), Termina
                     shared.lock().streams.remove(stream_id);
                 }
                 Err(mpsc::error::TrySendError::Full(_)) => {
-                    shared.lock().streams.remove(stream_id);
                     slot.lagged.store(true, Ordering::Release);
+                    shared.lock().streams.remove(stream_id);
+                    drop(slot);
                     let frame = json!({ "type": "cancel", "streamId": stream_id });
                     if let Ok(text) = serde_json::to_string(&frame) {
                         shared.send_text_nowait(text);

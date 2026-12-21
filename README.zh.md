@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#平台支持与-msrv)
-[![Tests](https://img.shields.io/badge/tests-236%20passing-brightgreen)](#测试)
+[![Tests](https://img.shields.io/badge/tests-238%20passing-brightgreen)](#测试)
 
 发布历史见 [CHANGELOG](CHANGELOG.md)；当前设计与可选的接入已运行 Web DSH 的路径见
 [架构总览](.agents/specs/architecture/overview.md)。

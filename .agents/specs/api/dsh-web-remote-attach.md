@@ -55,7 +55,7 @@ Only plain loopback `http://` origins are supported by this adapter (HTTPS/WSS l
 
 ### 7. Tests
 
-- `tests/attach_mock.rs` is the default-off local suite (`cargo test --features attach`): it starts loopback mock HTTP + WebSocket servers and covers the token exchange (302 + cookie), 401 refusal, non-loopback/empty-token rejection, base-URL userinfo rejection before any `/connect` request, cross-origin `Location` rejection, token redaction in transport errors, `session/list` success/401/Remote error, `session/follow` snapshot/event/clean end and stream error, concurrent follows plus `list_sessions`, drop-cancel and consuming cancel, cancel-after-end no-op, bounded-buffer overflow cancelling only the lagging stream while the client stays usable, Ping/Pong keepalive while idle with a server that terminates after two missed heartbeats, `close` idempotence, drop-closes-socket, and the handshake timeout bound.
+- `tests/attach_mock.rs` is the default-off local suite (`cargo test --features attach`): it starts loopback mock HTTP + WebSocket servers and covers the token exchange (302 + cookie), 401 refusal, non-loopback/empty-token rejection, base-URL userinfo rejection before any `/connect` request, cross-origin `Location` rejection, token redaction in transport errors, `session/list` success/401/Remote error, `session/follow` snapshot/event/clean end and stream error, concurrent follows plus `list_sessions`, drop-cancel and consuming cancel, cancel-after-end no-op, bounded-buffer overflow cancelling only the lagging stream while the client stays usable, pending-`next` wakeups on client close and server socket close, Ping/Pong keepalive while idle with a server that terminates after two missed heartbeats, `close` idempotence, drop-closes-socket, and the handshake timeout bound.
 - `tests/web_attach.rs` is the environment-gated live check (`DSH_WEB_ATTACH_URL` + `DSH_WEB_ATTACH_TOKEN`, optional `DSH_WEB_ATTACH_SESSION_ID`) and skips explicitly when the environment is absent or the running harness reports no sessions. It never prefers a downstream project name.
 - The default-feature CI gates remain in place; separate `--features attach` build/clippy/test steps run alongside them.
 
@@ -73,3 +73,7 @@ Only plain loopback `http://` origins are supported by this adapter (HTTPS/WSS l
 - Adapter: `src/attach.rs` (behind `#[cfg(feature = "attach")]`, re-exported from `src/lib.rs`).
 - Tests: `tests/attach_mock.rs` (local mock suite), `tests/web_attach.rs` (environment-gated live check).
 - Architecture: [`../architecture/overview.md`](../architecture/overview.md) § Attach adapter.
+
+## Change obligations
+
+Any change to the attach wire contract, connection and security checks, stream multiplexing or lifecycle, heartbeat handling, timeout coverage, or the public `AttachClient` surface MUST update this spec in the same change.

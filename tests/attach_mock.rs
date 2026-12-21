@@ -536,6 +536,9 @@ where
     if session_id == "ends" {
         let _ = send_ws_json(sink, json!({ "type": "end", "streamId": stream_id })).await;
     }
+    if session_id == "closes" {
+        let _ = sink.send(Message::Close(None)).await;
+    }
 }
 
 async fn wait_until(mut condition: impl FnMut() -> bool) {
@@ -797,6 +800,49 @@ async fn cancel_after_a_clean_end_is_a_no_op() {
         !server.state.has_cancel(&stream_id),
         "cancelling an already-ended stream must not send a cancel frame"
     );
+}
+
+#[tokio::test]
+async fn pending_next_wakes_when_the_client_closes() {
+    let server = spawn_mock(MockConfig::default()).await;
+    let mut client = connect_to(&server, Duration::from_secs(2)).await;
+    wait_until(|| server.state.active_ws.load(Ordering::SeqCst) == 1).await;
+
+    let mut follow = client
+        .follow_session("waits", FollowOptions::default())
+        .await
+        .expect("open the follow stream");
+    assert!(follow.next().await.unwrap().is_some());
+    assert!(follow.next().await.unwrap().is_some());
+
+    let pending = tokio::time::timeout(Duration::from_secs(2), follow.next());
+    let (result, close_result) = tokio::join!(pending, client.close());
+    close_result.expect("close the attach client");
+    let error = result
+        .expect("a pending next must wake when the client closes")
+        .unwrap_err();
+    assert!(matches!(error, AttachError::Closed), "{error}");
+}
+
+#[tokio::test]
+async fn pending_next_wakes_when_the_server_closes_the_socket() {
+    let server = spawn_mock(MockConfig::default()).await;
+    let client = connect_to(&server, Duration::from_secs(2)).await;
+    wait_until(|| server.state.active_ws.load(Ordering::SeqCst) == 1).await;
+
+    let mut follow = client
+        .follow_session("closes", FollowOptions::default())
+        .await
+        .expect("open the follow stream");
+    let error = loop {
+        match tokio::time::timeout(Duration::from_secs(2), follow.next()).await {
+            Ok(Ok(Some(_))) => {}
+            Ok(Err(error)) => break error,
+            Ok(Ok(None)) => panic!("the server closed the socket without a clean stream end"),
+            Err(_) => panic!("a pending next hung after the server closed the socket"),
+        }
+    };
+    assert!(matches!(error, AttachError::WebSocket { .. }), "{error}");
 }
 
 #[tokio::test]
