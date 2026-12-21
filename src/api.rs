@@ -41,15 +41,14 @@ use crate::runtime::{
 /// A running DeepSeek Harness instance, Python `DeepSeekHarness` parity.
 ///
 /// Owns the spawned runtime child (via the low-level
-/// [`HarnessClient`]) behind an async reader–writer lock: ordinary requests
-/// take the shared read path, so sessions created by
-/// [`DeepSeekHarness::start_session`] may run, wait, and query concurrently,
-/// interleaving at the `session/prompt` write and then waiting on their own
-/// subscriptions. Only [`DeepSeekHarness::close`] and
-/// [`DeepSeekHarness::close_with`] take the exclusive write path.
+/// [`HarnessClient`]) directly without an outer lock: ordinary `&self`
+/// requests run concurrently and interleave at the internal stdin write mutex
+/// before waiting on their own subscriptions or response channels, while
+/// `&mut self` on [`DeepSeekHarness::close`] and
+/// [`DeepSeekHarness::close_with`] statically guarantees exclusive access.
 #[derive(Debug)]
 pub struct DeepSeekHarness {
-    client: tokio::sync::RwLock<HarnessClient>,
+    client: HarnessClient,
     /// The resolved absolute harness home this instance was launched with
     /// (spec §3.2.4 observability; the value created at boot and injected
     /// into the child as `DSH_HOME`).
@@ -78,8 +77,9 @@ impl DeepSeekHarness {
     ///
     /// [`Config::initialize_timeout`] bounds the `initialize` handshake
     /// only (spec §6.4); [`Config::request_timeout`] bounds every other
-    /// request, including `session/prompt`; `None` (the default) waits
-    /// indefinitely.
+    /// request except `session/wait` (which waits unboundedly, matching
+    /// [`Session::run`]'s receipt/idle waits), including `session/prompt`;
+    /// `None` (the default) waits indefinitely.
     ///
     /// On Windows [`Config::dsh_bin`] must point at a directly executable
     /// `.exe`: the npm CLI's `.cmd`/`.ps1` script shim is rejected with
@@ -146,7 +146,7 @@ impl DeepSeekHarness {
         };
         let process = client.process_monitor();
         Ok(Self {
-            client: tokio::sync::RwLock::new(client),
+            client,
             dsh_home,
             process,
             server_info: init.server_info,
@@ -199,14 +199,14 @@ impl DeepSeekHarness {
     ///
     /// A subscription created after the client has closed is born failed,
     /// matching [`HarnessClient::subscribe_session_tree`]. The receiver is
-    /// independent of the client lock, so a caller can keep draining it while
-    /// issuing requests such as [`Session::wait`]. No prompt is sent and no
-    /// session is created by this call.
+    /// independent of `self` and does not block requests such as
+    /// [`Session::wait`]. No prompt is sent and no session is created by this
+    /// call.
     ///
     /// [`Session::run`]: Session::run
     #[must_use]
-    pub async fn subscribe_session_tree(&self, root: &str) -> NotificationSubscription {
-        self.client.read().await.subscribe_session_tree(root)
+    pub fn subscribe_session_tree(&self, root: &str) -> NotificationSubscription {
+        self.client.subscribe_session_tree(root)
     }
 
     /// Shut the runtime down gracefully and reap it (the close ladder).
@@ -215,7 +215,7 @@ impl DeepSeekHarness {
     /// the runtime tree is force-terminated. Use [`DeepSeekHarness::close_with`]
     /// with [`ClosePolicy::Forced`] for an immediate process-tree stop.
     pub async fn close(&mut self) -> Result<(), Error> {
-        self.client.write().await.close().await
+        self.client.close().await
     }
 
     /// Close the runtime using an explicit [`ClosePolicy`].
@@ -224,7 +224,7 @@ impl DeepSeekHarness {
     /// [`ClosePolicy::Forced`] terminates the runtime tree immediately without
     /// sending `shutdown` or waiting for the EOF grace.
     pub async fn close_with(&mut self, policy: ClosePolicy) -> Result<(), Error> {
-        self.client.write().await.close_with(policy).await
+        self.client.close_with(policy).await
     }
 
     /// Create a session bound to this harness.
@@ -265,9 +265,9 @@ impl DeepSeekHarness {
         session_id: impl Into<String>,
     ) -> Result<Session<'_>, Error> {
         let session_id = session_id.into();
-        // Share the read path, send, release: the handle borrows the harness,
-        // never the client guard, so other sessions keep making progress.
-        self.client.read().await.resume_session(&session_id).await?;
+        // Send through `&self`: there is no outer client lock, so other
+        // sessions keep making progress concurrently.
+        self.client.resume_session(&session_id).await?;
         Ok(Session {
             harness: self,
             session_id,
@@ -298,8 +298,8 @@ impl Session<'_> {
     /// handle's id. The subscription starts at the call, not at session
     /// creation: notifications emitted earlier are not replayed.
     #[must_use]
-    pub async fn subscribe(&self) -> NotificationSubscription {
-        self.harness.subscribe_session_tree(&self.session_id).await
+    pub fn subscribe(&self) -> NotificationSubscription {
+        self.harness.subscribe_session_tree(&self.session_id)
     }
 
     /// Wait for this session and its in-process descendants to stay idle.
@@ -309,16 +309,17 @@ impl Session<'_> {
     /// [`DeepSeekHarness::start_session`] must be materialized first (for
     /// example by [`Session::get_working_directory`]) and a resumed session
     /// must come from [`DeepSeekHarness::resume_session`]. The call does not
-    /// send input and does not start a turn, and it shares the harness read
-    /// path, so other sessions on the same harness keep making progress while
-    /// the wait is pending.
+    /// send input and does not start a turn, and because [`DeepSeekHarness`]
+    /// holds no outer lock around [`HarnessClient`], other sessions on the
+    /// same harness keep making progress while the wait is pending.
+    ///
+    /// This wait is intentionally **unbounded** by
+    /// [`Config::request_timeout`], matching [`Session::run`]'s unbounded
+    /// receipt and idle waits. Callers wanting a deadline should wrap the
+    /// call in `tokio::time::timeout` — that bounds only the local wait, not
+    /// the runtime's work.
     pub async fn wait(&self) -> Result<(), Error> {
-        self.harness
-            .client
-            .read()
-            .await
-            .wait_for_session(&self.session_id)
-            .await
+        self.harness.client.wait_for_session(&self.session_id).await
     }
 
     /// Run one user turn and wait for the agent to go idle.
@@ -414,13 +415,12 @@ impl Session<'_> {
         // Python parity: the tree subscription must exist before the request
         // is written, so the receipt (and every following notification) is
         // seen from the first broadcast.
-        let client = self.harness.client.read().await;
-        let mut subscription = client.subscribe_session_tree(root);
-        let message_id = client.session_prompt(root, content_blocks).await?;
-        // The subscription owns its broadcast receiver; release the client so
-        // concurrent sessions on the same harness can interleave while we
-        // wait for the receipt and the root idle.
-        drop(client);
+        let mut subscription = self.harness.client.subscribe_session_tree(root);
+        let message_id = self
+            .harness
+            .client
+            .session_prompt(root, content_blocks)
+            .await?;
 
         // Phase 1 — the durable inbox receipt of this exact message.
         // Notifications before it are dropped from both `events` and
@@ -562,8 +562,6 @@ impl Session<'_> {
     pub async fn get_working_directory(&self) -> Result<String, Error> {
         self.harness
             .client
-            .read()
-            .await
             .get_working_directory(&self.session_id)
             .await
     }
@@ -578,8 +576,6 @@ impl Session<'_> {
     pub async fn set_working_directory(&self, path: impl Into<String>) -> Result<String, Error> {
         self.harness
             .client
-            .read()
-            .await
             .set_working_directory(&self.session_id, path)
             .await
     }

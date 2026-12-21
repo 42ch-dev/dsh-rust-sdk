@@ -119,14 +119,19 @@ The crate models the SDK runtime protocol, not the wider DSH application API:
   `subagent.finished` (unknown methods remain opaque);
 - `Session::run` posts `session/prompt`, waits for the inbox receipt and root
   `idle`, and returns the Python-parity `RunResult`.
-- `Session::id`, `Session::subscribe`, and
+- `Session::id`, synchronous `Session::subscribe`, and synchronous
   `DeepSeekHarness::subscribe_session_tree` provide passive notification
   observation without a prompt; `Session::wait` wraps `session/wait` for an
-  existing SDK-owned session.
+  existing SDK-owned session (governed by
+  [ADR: session observation and wait](../../adr/implemented/architecture/2026-12-21-session-observation-and-wait.md)).
 
-The high-level turns can run concurrently, and a pending `Session::wait`
-shares the harness read path with other sessions' requests rather than
-blocking them. An individual turn has no cancellation RPC; `request_timeout`
+`DeepSeekHarness` owns `HarnessClient` directly with no outer lock: ordinary
+`&self` requests (including concurrent turns and a pending `Session::wait`)
+interleave at the internal stdin write mutex while `&mut self` on
+`close` / `close_with` statically guarantees exclusive access.
+`session/wait` is intentionally unbounded by `request_timeout` (matching
+`Session::run`'s unbounded waits; callers wrap in `tokio::time::timeout` for a
+local bound). An individual turn has no cancellation RPC; `request_timeout`
 only abandons the local wait. Closing the harness (especially with
 `ClosePolicy::Forced`) ends the runtime and its in-flight work.
 

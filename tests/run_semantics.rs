@@ -10,10 +10,11 @@ mod common;
 use deepseek_harness_sdk::{DeepSeekHarness, Error, Input, Notification, RunResult};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::fake_runtime::{
     emit, exit, expect, expect_params, harness_config, respond, respond_error, run_prefix,
-    server_info_result, Directive, FakeRuntime,
+    server_info_result, sleep_ms, Directive, FakeRuntime,
 };
 
 /// The canonical session ids for the run-semantics scenarios.
@@ -1381,7 +1382,7 @@ async fn passive_subscription_and_session_wait_do_not_prompt() {
     // to become idle without sending a prompt. The script has no
     // `session/prompt` expectation, so crossing that boundary would fail the
     // peer immediately. Both the pre-resume root subscription and the
-    // per-Session subscription must observe the `session/status` notification.
+    // per-Session subscription must observe the `session.status` notification.
     let script = [
         expect("initialize"),
         respond(server_info_result()),
@@ -1394,7 +1395,7 @@ async fn passive_subscription_and_session_wait_do_not_prompt() {
     ];
     let mut h = harness(&script).await;
 
-    let mut root_subscription = h.subscribe_session_tree(ROOT_SESSION).await;
+    let mut root_subscription = h.subscribe_session_tree(ROOT_SESSION);
     let session = h
         .resume_session(ROOT_SESSION)
         .await
@@ -1407,7 +1408,7 @@ async fn passive_subscription_and_session_wait_do_not_prompt() {
         "the default id keeps the Python `session-<hex>` shape"
     );
 
-    let mut session_subscription = session.subscribe().await;
+    let mut session_subscription = session.subscribe();
     session.wait().await.expect("wait returns after idle");
 
     let from_root =
@@ -1456,7 +1457,7 @@ async fn a_pending_session_wait_does_not_block_other_session_requests() {
         exit(0),
     ];
     let mut h = harness(&script).await;
-    let mut subscription = h.subscribe_session_tree(ROOT_SESSION).await;
+    let mut subscription = h.subscribe_session_tree(ROOT_SESSION);
     let session = h.start_session(Some(ROOT_SESSION.to_string()));
 
     {
@@ -1491,6 +1492,63 @@ async fn a_pending_session_wait_does_not_block_other_session_requests() {
         .expect("the working-directory request succeeds");
         assert_eq!(cwd, "/work/tree");
     }
+
+    h.close().await.expect("clean close");
+}
+
+#[tokio::test]
+async fn wait_for_session_propagates_a_json_rpc_error() {
+    // An unknown or retired session id is a JSON-RPC error response, not a
+    // transport failure: it must surface as `Error::JsonRpc`.
+    let script = [
+        expect_params("session/wait", json!({"sessionId": "missing-session"})),
+        respond_error(-32000, "unknown SDK session", None),
+        exit(0),
+    ];
+    let runtime = fake_client(&script);
+    match runtime
+        .client
+        .wait_for_session("missing-session")
+        .await
+        .expect_err("a JSON-RPC error must propagate")
+    {
+        Error::JsonRpc {
+            code,
+            message,
+            data,
+        } => {
+            assert_eq!(code, Some(-32000));
+            assert_eq!(message, "unknown SDK session");
+            assert_eq!(data, None);
+        }
+        other => panic!("expected JsonRpc, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn session_wait_is_not_bounded_by_request_timeout() {
+    // `session/wait` blocks for the session tree to go idle, matching
+    // `Session::run`'s unbounded receipt/idle waits. A short `request_timeout`
+    // configured to guard ordinary RPCs must not abort a legitimate wait.
+    let script = [
+        expect("initialize"),
+        respond(server_info_result()),
+        expect_params("session/wait", json!({"sessionId": ROOT_SESSION})),
+        sleep_ms(150),
+        respond(json!({})),
+        exit(0),
+    ];
+    let mut config = harness_config(&script).expect("serialize script");
+    config.request_timeout = Some(Duration::from_millis(50));
+    let mut h = DeepSeekHarness::start(config)
+        .await
+        .expect("harness starts");
+    let session = h.start_session(Some(ROOT_SESSION.to_string()));
+
+    session
+        .wait()
+        .await
+        .expect("session/wait must not expire under request_timeout");
 
     h.close().await.expect("clean close");
 }
