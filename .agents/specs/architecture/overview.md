@@ -130,10 +130,11 @@ The crate models the SDK runtime protocol, not the wider DSH application API:
   observation without a prompt; `Session::wait` wraps `session/wait` for an
   existing SDK-owned session.
 
-The high-level turns can run concurrently, but an individual turn has no
-cancellation RPC. `request_timeout` only abandons the local wait. Closing the
-harness (especially with `ClosePolicy::Forced`) ends the runtime and its
-in-flight work.
+The high-level turns can run concurrently, and a pending `Session::wait`
+shares the harness read path with other sessions' requests rather than
+blocking them. An individual turn has no cancellation RPC; `request_timeout`
+only abandons the local wait. Closing the harness (especially with
+`ClosePolicy::Forced`) ends the runtime and its in-flight work.
 
 ### Platform behavior
 
@@ -238,7 +239,7 @@ shape.
 - The crate never downloads, bundles, installs, discovers, or vendors a runtime; runtime acquisition stays bring-your-own.
 - The crate contains no `unsafe` code; Windows Job ownership stays behind the safe `win32job` wrapper.
 - Every spawned runtime is contained in a Unix process group or a Windows kill-on-close Job Object.
-- The wire surface is the six sent request methods and four modeled notifications recorded in the wire spec; there is no mid-turn cancellation RPC, no settings/plugin/approval surface, and no restart supervisor.
+- The wire surface is the seven sent request methods and four modeled notifications recorded in the wire spec; there is no mid-turn cancellation RPC, no settings/plugin/approval surface, and no restart supervisor.
 
 ## Where it lives
 

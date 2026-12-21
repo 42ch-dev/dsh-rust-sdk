@@ -6,7 +6,7 @@ English | [中文](README.zh.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
-[![Tests](https://img.shields.io/badge/tests-230%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-231%20passing-brightgreen)](#testing)
 
 See the [CHANGELOG](CHANGELOG.md) for the release history, and the
 [architecture overview](.agents/specs/architecture/overview.md) for the current design and the
@@ -292,8 +292,11 @@ empty `reasoningEffort`, so blank is dropped rather than sent.
 `session/prompt`; `None` (the default) waits indefinitely.
 
 Sessions created by `start_session` may run concurrently: the harness owns
-the spawned child behind an async mutex, sessions interleave at the
-`session/prompt` write, and each waits on its own subscription.
+the spawned child behind an async reader–writer lock, ordinary requests share
+the read path, and sessions interleave at the `session/prompt` write before
+each waits on its own subscription. A pending `Session::wait()` therefore
+does not block another session's requests; only `close` / `close_with` takes
+exclusive access.
 
 ### `Session::run` — one activity interval
 

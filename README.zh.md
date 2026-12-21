@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
-[![Tests](https://img.shields.io/badge/tests-230%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-231%20passing-brightgreen)](#testing)
 
 发布历史见 [CHANGELOG](CHANGELOG.md)；当前设计与可选的接入已运行 Web DSH 的路径见
 [架构总览](.agents/specs/architecture/overview.md)。
@@ -261,8 +261,10 @@ harness 主目录遵循**运行时自身的优先级**，从高到低：
 `Config::request_timeout` 约束其余每一个请求，包括 `session/prompt`；
 `None`（默认值）表示无限等待。
 
-`start_session` 创建的会话可以并发运行：harness 在异步互斥锁后持有拉起的
-子进程，各会话在 `session/prompt` 写入处交错，并各自在自己的订阅上等待。
+`start_session` 创建的会话可以并发运行：harness 在异步读写锁后持有拉起的
+子进程，普通请求共享读路径，各会话在 `session/prompt` 写入处交错，然后各自
+在自己的订阅上等待。因此挂起的 `Session::wait()` 不会阻塞其他会话的请求；
+只有 `close` / `close_with` 需要独占访问。
 
 ### `Session::run` —— 一次活动区间
 
