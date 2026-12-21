@@ -107,7 +107,7 @@
 //! - **`session/wait` wrapper** — [`Session::wait`] /
 //!   [`HarnessClient::wait_for_session`] wrap upstream's `session/wait`
 //!   request, which neither the Python nor the TypeScript reference SDK
-//!   exposes publicly (wire spec §1/§2/§8;
+//!   exposes publicly (wire spec §1/§2/§7.8/§8;
 //!   `.agents/adr/implemented/architecture/2026-12-21-session-observation-and-wait.md`).
 //!   The wait is unbounded by [`Config::request_timeout`], matching
 //!   [`Session::run`]'s unbounded receipt and idle waits.
