@@ -46,10 +46,10 @@ deepseek-harness-sdk = "*"
 
 Pick the version that suits you (`cargo search deepseek-harness-sdk` or the
 [crates.io page](https://crates.io/crates/deepseek-harness-sdk) shows the
-latest). While the crate is on a pre-release line, a bare
-`cargo add deepseek-harness-sdk` may not resolve to the newest pre-release —
-request it explicitly (e.g. `cargo add deepseek-harness-sdk@0.1.0-alpha`) when
-you want it. The API may still change before `0.1.0`.
+latest). If you want a pre-release tag (`-alpha` / `-rc`), request it
+explicitly (e.g. `cargo add deepseek-harness-sdk@<version>`), since a bare
+`cargo add` selects the latest stable `0.x` release. The crate is on `0.x` and
+the API may still change before `1.0`.
 
 Two prerequisites before the first run: a DSH runtime (see
 [Runtime acquisition](#runtime-acquisition)) and model credentials
