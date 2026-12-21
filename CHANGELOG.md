@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-21
+
+### Added
+- Add passive session observation to the high-level API: `Session::id()`, synchronous `Session::subscribe()`, and synchronous `DeepSeekHarness::subscribe_session_tree(root)` return the same `NotificationSubscription` used by `Session::run` without sending a prompt.
+- Add `Session::wait()` and `HarnessClient::wait_for_session()` for the runtime's `session/wait` request, which observes an already-existing SDK-owned session and rejects an unknown id. `session/wait` is intentionally unbounded by `request_timeout` (matching `Session::run`'s unbounded waits); callers wanting a deadline wrap the call in `tokio::time::timeout`.
+- Document the seven-method SDK wire surface, including `session/wait`, in the public READMEs, crate-level docs, and the wire-parity specification.
+- Allow concurrent session observation and prompting without an outer lock on `DeepSeekHarness`: `DeepSeekHarness` owns `HarnessClient` directly, ordinary `&self` requests interleave at the internal stdin write mutex (while `close`/`close_with` take `&mut self`), and the low-level session request helpers are relaxed from `&mut self` to `&self`.
+- Add the optional `attach` feature: `AttachClient::connect` exchanges a running DSH web harness's launch token at `/connect` for an API cookie, opens the authenticated `/api/remote.mux` WebSocket, and exposes `list_sessions` (`session/list`) plus `follow_session` (`session/follow`, including the opening history snapshot and opt-in assistant streaming frames) as raw frames. A background mux task keeps the socket alive by answering gateway Ping heartbeats, routes concurrent follow streams by `streamId`, bounds and cancels a lagging stream, cancels an active stream when its handle drops, and supports graceful `close`; `request_timeout` bounds `/connect`, the WebSocket handshake, unary calls, and close. The adapter bypasses proxies, rejects base-URL userinfo before the token exchange, validates the `/connect` `Location` against the base loopback origin, strips request URLs from transport errors so the token cannot leak, and keeps the default stdio client and its method set unchanged.
+- Add the `#[non_exhaustive]` `AttachConfig` (token redacted in `Debug`), `FollowOptions`, `SessionSummary`, and typed `AttachError` surface (including source-preserving HTTP/WebSocket errors, `Timeout`, `Closed`, and `StreamLagged`), plus `FollowHandle`. Document that only plain loopback `http://` web listeners are accepted (with the attach spec and ADR), add a local mock HTTP + WebSocket integration suite, and keep the environment-gated live test (`DSH_WEB_ATTACH_URL` + `DSH_WEB_ATTACH_TOKEN`).
+
+### Changed
+- Run Morning Star corpus linting (`adr` and `specs`, `mstar` profile) in CI via the pinned reusable workflow (`btspoony/mstar-harness` `v5.6.0`).
+
 ## [0.2.5] - 2026-12-19
 
 ### Added
