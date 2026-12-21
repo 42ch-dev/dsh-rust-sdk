@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
-[![Tests](https://img.shields.io/badge/tests-211%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-230%20passing-brightgreen)](#testing)
 
 发布历史见 [CHANGELOG](CHANGELOG.md)；当前设计与可选的接入已运行 Web DSH 的路径见
 [架构总览](.agents/specs/architecture/overview.md)。
@@ -458,11 +458,14 @@ deepseek-harness-sdk = { version = "...", features = ["attach"] }
 use deepseek_harness_sdk::{AttachClient, AttachConfig, FollowOptions};
 use std::time::Duration;
 
-let mut client = AttachClient::connect(AttachConfig {
-    base_url: "http://127.0.0.1:3080/".into(),
-    token: "<launch token from the dsh web: URL>".into(),
-    request_timeout: Some(Duration::from_secs(20)),
-}).await?;
+let mut client = AttachClient::connect(
+    AttachConfig::new(
+        "http://127.0.0.1:3080/",
+        "<launch token from the dsh web: URL>",
+    )
+    .with_request_timeout(Duration::from_secs(20)),
+)
+.await?;
 
 for session in client.list_sessions().await? {
     println!("{} {:?}", session.session_id, session.cwd);
@@ -472,9 +475,11 @@ let mut follow = client.follow_session("session-…", FollowOptions::default()).
 while let Some(frame) = follow.next().await? {
     println!("{frame}");
 }
+follow.cancel().await?;
+client.close().await?;
 ```
 
-`list_sessions` 封装 `session/list`；`follow_session` 打开 `session/follow`，并逐帧交出 Web 应用的原始帧：带历史窗口的初始快照，之后是持久会话事件，以及（默认开启的）Web 客户端的助手流式帧。`FollowOptions` 控制历史窗口与是否请求 `assistantStream`。启动 token 只在 `/connect` 交换为 API cookie，绝不写入磁盘；只接受普通回环 `http://`（此适配器不支持 TLS 监听器）。适配器是一个独立客户端，不改变 `DeepSeekHarness` 的含义。
+`list_sessions` 封装 `session/list`；`follow_session` 打开 `session/follow`，并逐帧交出 Web 应用的原始帧：带历史窗口的初始快照，之后是持久会话事件，以及（默认开启的）Web 客户端的助手流式帧。`FollowOptions` 控制历史窗口与是否请求 `assistantStream`。后台任务独占已认证的 `/api/remote.mux` WebSocket，并在调用方空闲时也会应答网关的 Ping 心跳，因此 API cookie 不会被吊销。follow 句柄不借用客户端：多个流（或 `list_sessions` 调用）可以并发运行，丢弃句柄会取消对应流，`cancel` 会消耗句柄。`request_timeout` 约束 `/connect`、WebSocket 握手、一元调用与 `close`。启动 token 只在 `/connect` 交换为 API cookie，绝不写入磁盘；只接受普通回环 `http://`（此适配器不支持 TLS 监听器），HTTP 客户端绕过代理，且仅当 `/connect` 重定向的 Mux `Location` 仍位于同一回环主机与端口时才继续连接。适配器是一个独立客户端，不改变 `DeepSeekHarness` 的含义。上游的端点、信封与心跳固定项见 [Web Remote attach 规格](.agents/specs/api/dsh-web-remote-attach.md)。
 
 ## 环境变量
 
@@ -554,9 +559,14 @@ while let Some(frame) = follow.next().await? {
   `DEEPSEEK_API_KEY` 门控的在线回合层。否则打印显式跳过说明并直接通过，
   因此没有运行时与凭据时 `cargo test` 也是绿的。解析器会跳过 npm 的
   `.cmd`/`.ps1` 垫片，而不会启动它们。
+- `cargo test --features attach` —— 本地回环 HTTP + WebSocket 模拟套件
+  （`tests/attach_mock.rs`），覆盖 token 交换、安全检查、`session/list`、
+  `session/follow`、并发流、丢弃/取消、Ping/Pong 保活与关闭。CI 在 Ubuntu、
+  Windows 与 macOS 上同时运行默认 feature 与 `--features attach` 门禁。
 - `tests/web_attach.rs` —— 可选的 `attach` feature 的环境门控实时检查
-  （`DSH_WEB_ATTACH_URL` 与 `DSH_WEB_ATTACH_TOKEN`）：它会列出运行中的 Web
-  会话并读取一次 follow 快照；任一环境变量缺失时会打印显式跳过说明。
+  （`DSH_WEB_ATTACH_URL` 与 `DSH_WEB_ATTACH_TOKEN`，以及可选的
+  `DSH_WEB_ATTACH_SESSION_ID`）：它会列出运行中的 Web 会话并读取一次 follow
+  快照；URL 或 token 缺失时会打印显式跳过说明。
 
 ## 平台支持与 MSRV
 

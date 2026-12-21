@@ -8,6 +8,11 @@
 //! and exposes the web Session reads (`session/list` and `session/follow`) as
 //! ordinary Rust calls.
 //!
+//! A background task owns the WebSocket and continuously reads it, answering
+//! the Gateway's Ping heartbeat without requiring the caller to poll a stream.
+//! Logical follow streams are multiplexed over that socket and may be read
+//! concurrently with unary HTTP calls and with one another.
+//!
 //! Only plain loopback HTTP is supported. The web listener's TLS mode is
 //! deliberately not accepted here: a TLS listener needs a certificate policy
 //! and a TLS stack that this optional adapter does not ship.
@@ -15,8 +20,10 @@
 //! The adapter is behind the `attach` Cargo feature so the normal SDK build
 //! remains a stdio client with no web transport dependencies.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -25,22 +32,51 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use uuid::Uuid;
 
 /// Configuration for attaching to a running DSH web application.
+///
+/// Construct it with [`AttachConfig::new`] and optionally bound each network
+/// operation with [`AttachConfig::with_request_timeout`]. The launch token is
+/// redacted by the `Debug` implementation.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct AttachConfig {
     /// The loopback origin printed by the web harness, e.g.
     /// `http://127.0.0.1:3080/`. The launch token is not part of this value.
     pub base_url: String,
     /// The live launch token from the printed `?token=...` URL.
     pub token: String,
-    /// Optional bound for the `/connect` exchange and each unary Remote call.
-    /// `None` waits indefinitely, matching the stdio client's default.
+    /// Optional bound for the `/connect` exchange, the WebSocket handshake,
+    /// each unary Remote call, and a graceful `close`. `None` uses no bound
+    /// for the network operations, matching the stdio client's default;
+    /// `close` then falls back to a five-second bound.
     pub request_timeout: Option<Duration>,
+}
+
+impl AttachConfig {
+    /// Create a configuration for a loopback web harness origin and launch token.
+    #[must_use]
+    pub fn new(base_url: impl Into<String>, token: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            token: token.into(),
+            request_timeout: None,
+        }
+    }
+
+    /// Bound the `/connect` exchange, WebSocket handshake, unary calls, and
+    /// graceful close by `timeout`.
+    #[must_use]
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = Some(timeout);
+        self
+    }
 }
 
 impl fmt::Debug for AttachConfig {
@@ -50,11 +86,19 @@ impl fmt::Debug for AttachConfig {
             .field("base_url", &self.base_url)
             .field("token", &"<redacted>")
             .field("request_timeout", &self.request_timeout)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
 /// Errors raised while attaching to or reading from a running DSH web app.
+///
+/// Transport variants retain the underlying error as [`std::error::Error::source`]
+/// where one exists. Request URLs are stripped before an error is stored or
+/// formatted so the `/connect` launch token cannot leak through a transport
+/// failure. A timed-out operation has its own [`AttachError::Timeout`] variant.
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum AttachError {
     /// The attach configuration is not a supported loopback target.
@@ -64,11 +108,37 @@ pub enum AttachError {
     #[error("attach authentication failed: {0}")]
     Auth(String),
     /// An HTTP transport or non-success response failed.
-    #[error("attach HTTP failure: {0}")]
-    Http(String),
-    /// The WebSocket transport failed or closed unexpectedly.
-    #[error("attach WebSocket failure: {0}")]
-    WebSocket(String),
+    #[error("attach HTTP failure: {message}")]
+    Http {
+        /// The operation and failure, without the request URL.
+        message: String,
+        /// The underlying transport or decode error, when there is one.
+        #[source]
+        source: Option<BoxError>,
+    },
+    /// The WebSocket transport failed, closed unexpectedly, or could not be
+    /// established.
+    #[error("attach WebSocket failure: {message}")]
+    WebSocket {
+        /// The operation and failure.
+        message: String,
+        /// The underlying WebSocket error, when there is one.
+        #[source]
+        source: Option<BoxError>,
+    },
+    /// An attach operation exceeded its configured `request_timeout`.
+    #[error("attach operation timed out: {operation}")]
+    Timeout {
+        /// The operation that did not finish in time.
+        operation: String,
+        /// The underlying timeout error, when there is one.
+        #[source]
+        source: Option<BoxError>,
+    },
+    /// The client was closed, either by [`AttachClient::close`] or because its
+    /// owner dropped it.
+    #[error("attach client is closed")]
+    Closed,
     /// The server's response did not match the Remote protocol.
     #[error("attach protocol error: {0}")]
     Protocol(String),
@@ -90,7 +160,39 @@ pub enum AttachError {
     Io(#[from] std::io::Error),
 }
 
+impl AttachError {
+    fn http(operation: impl Into<String>, error: reqwest::Error) -> Self {
+        let operation = operation.into();
+        let timed_out = error.is_timeout();
+        let error = error.without_url();
+        let message = format!("{operation}: {error}");
+        let source: BoxError = Box::new(error);
+        if timed_out {
+            Self::Timeout {
+                operation,
+                source: Some(source),
+            }
+        } else {
+            Self::Http {
+                message,
+                source: Some(source),
+            }
+        }
+    }
+
+    fn websocket(
+        operation: impl Into<String>,
+        error: tokio_tungstenite::tungstenite::Error,
+    ) -> Self {
+        Self::WebSocket {
+            message: format!("{}: {error}", operation.into()),
+            source: Some(Box::new(error)),
+        }
+    }
+}
+
 /// One row of the web application's `session/list` response.
+#[non_exhaustive]
 #[derive(Debug, Clone, Deserialize)]
 pub struct SessionSummary {
     /// The session id.
@@ -131,7 +233,10 @@ struct SessionListValue {
 }
 
 /// Options for one `session/follow` stream.
+///
+/// Start from [`FollowOptions::default`] and adjust with the builder methods.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FollowOptions {
     /// Ask for the Web UI's process-local assistant streaming frames. On by
     /// default so an attached UI can see changes at token granularity rather
@@ -151,14 +256,156 @@ impl Default for FollowOptions {
     }
 }
 
+impl FollowOptions {
+    /// Request (or omit) process-local assistant streaming frames.
+    #[must_use]
+    pub fn with_assistant_stream(mut self, assistant_stream: bool) -> Self {
+        self.assistant_stream = assistant_stream;
+        self
+    }
+
+    /// Limit the opening snapshot to `max_messages` messages.
+    #[must_use]
+    pub fn with_max_messages(mut self, max_messages: u32) -> Self {
+        self.max_messages = Some(max_messages);
+        self
+    }
+}
+
+type StreamSender = mpsc::UnboundedSender<StreamEvent>;
+
+enum StreamEvent {
+    Item(Value),
+    End,
+    Error(AttachError),
+}
+
+#[derive(Clone)]
+enum Terminal {
+    ClientClosed,
+    WebSocket(String),
+    Protocol(String),
+}
+
+struct MuxState {
+    streams: HashMap<String, StreamSender>,
+    terminal: Option<Terminal>,
+}
+
+enum MuxCommand {
+    Send {
+        text: String,
+        ack: Option<oneshot::Sender<Result<(), AttachError>>>,
+    },
+    Close,
+    Shutdown,
+}
+
+struct AttachShared {
+    commands: mpsc::UnboundedSender<MuxCommand>,
+    state: StdMutex<MuxState>,
+}
+
+impl AttachShared {
+    fn lock(&self) -> MutexGuard<'_, MuxState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn terminal_error(&self) -> AttachError {
+        match self.lock().terminal.clone() {
+            Some(terminal) => terminal_into_error(terminal),
+            None => AttachError::WebSocket {
+                message: "the Remote WebSocket is not available".to_string(),
+                source: None,
+            },
+        }
+    }
+
+    fn terminal_error_if_closed(&self) -> Option<AttachError> {
+        self.lock().terminal.clone().map(terminal_into_error)
+    }
+
+    fn remove_stream(&self, stream_id: &str) {
+        self.lock().streams.remove(stream_id);
+    }
+
+    async fn send_text(&self, text: String) -> Result<(), AttachError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.commands
+            .send(MuxCommand::Send {
+                text,
+                ack: Some(ack_tx),
+            })
+            .map_err(|_| self.terminal_error())?;
+        match ack_rx.await {
+            Ok(result) => result,
+            Err(_) => Err(self.terminal_error()),
+        }
+    }
+
+    fn send_text_nowait(&self, text: String) {
+        let _ = self.commands.send(MuxCommand::Send { text, ack: None });
+    }
+}
+
+fn finish_mux(shared: &AttachShared, terminal: Terminal) {
+    let mut state = shared.lock();
+    if state.terminal.is_none() {
+        state.terminal = Some(terminal);
+    }
+    // Dropping every stream sender wakes each FollowHandle with an error that
+    // names the terminal condition recorded above.
+    state.streams.clear();
+}
+
+fn mark_client_closed(shared: &AttachShared) {
+    let mut state = shared.lock();
+    state.terminal = Some(Terminal::ClientClosed);
+    state.streams.clear();
+}
+
+fn terminal_into_error(terminal: Terminal) -> AttachError {
+    match terminal {
+        Terminal::ClientClosed => AttachError::Closed,
+        Terminal::WebSocket(message) => AttachError::WebSocket {
+            message,
+            source: None,
+        },
+        Terminal::Protocol(message) => AttachError::Protocol(message),
+    }
+}
+
 /// A connected web attach client. It owns one authenticated API WebSocket for
-/// as long as it lives; dropping it closes the socket and ends the API Peer.
+/// as long as it lives, plus the background task that reads it and answers
+/// keepalive pings. Dropping the client sends a best-effort WebSocket Close
+/// and ends the API Peer.
 pub struct AttachClient {
     base_url: Url,
     cookie: String,
     http: reqwest::Client,
     request_timeout: Option<Duration>,
-    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    shared: Arc<AttachShared>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl fmt::Debug for AttachClient {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AttachClient")
+            .field("base_url", &self.base_url)
+            .field("cookie", &"<redacted>")
+            .field("request_timeout", &self.request_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for AttachClient {
+    fn drop(&mut self) {
+        // Drop cannot await, so ask the background task to close the socket.
+        let _ = self.shared.commands.send(MuxCommand::Shutdown);
+    }
 }
 
 impl AttachClient {
@@ -167,7 +414,23 @@ impl AttachClient {
     ///
     /// The token is a live credential: it is carried only in the `/connect`
     /// request, never logged by this module, and this client never writes it
-    /// to disk. Only a loopback `http://` origin is accepted.
+    /// to disk. Only a plain loopback `http://` origin is accepted. The
+    /// resolved Mux `Location` must remain on that same loopback host and port,
+    /// and the HTTP client never consults environment or system proxies.
+    ///
+    /// A background task starts reading the socket before this method returns:
+    /// it answers gateway `Ping` frames with `Pong` even while the caller is
+    /// idle, and routes logical stream frames to their [`FollowHandle`]s.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AttachError::Config`] for an invalid origin, an empty token,
+    /// or a Mux `Location` that leaves the loopback origin;
+    /// [`AttachError::Auth`] when the token exchange is refused or yields no
+    /// API cookie; [`AttachError::Timeout`] when a configured
+    /// `request_timeout` expires during the exchange or handshake; and
+    /// [`AttachError::Http`] or [`AttachError::WebSocket`] for transport
+    /// failures. Transport errors never include the `/connect` request URL.
     pub async fn connect(config: AttachConfig) -> Result<Self, AttachError> {
         let mut base = Url::parse(config.base_url.trim())
             .map_err(|error| AttachError::Config(format!("invalid base URL: {error}")))?;
@@ -182,6 +445,12 @@ impl AttachClient {
                 "attach refuses a non-loopback web harness address".to_string(),
             ));
         }
+        let token = config.token.trim();
+        if token.is_empty() {
+            return Err(AttachError::Config(
+                "the launch token must not be empty".to_string(),
+            ));
+        }
         base.set_query(None);
         base.set_fragment(None);
         if !base.path().ends_with('/') {
@@ -191,14 +460,20 @@ impl AttachClient {
 
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            // Loopback only: never let an environment/system proxy see the
+            // launch-token query or the minted API cookie.
+            .no_proxy()
             .build()
-            .map_err(|error| AttachError::Http(error.to_string()))?;
+            .map_err(|error| AttachError::Http {
+                message: format!("building the HTTP client: {error}"),
+                source: Some(Box::new(error)),
+            })?;
         let mut connect = base
             .join("connect")
             .map_err(|error| AttachError::Config(format!("cannot resolve /connect: {error}")))?;
         connect
             .query_pairs_mut()
-            .append_pair("token", config.token.trim())
+            .append_pair("token", token)
             .append_pair("interactions", "none");
         let mut request = http.get(connect);
         if let Some(timeout) = config.request_timeout {
@@ -207,7 +482,7 @@ impl AttachClient {
         let response = request
             .send()
             .await
-            .map_err(|error| AttachError::Http(format!("/connect: {}", error.without_url())))?;
+            .map_err(|error| AttachError::http("/connect", error))?;
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(AttachError::Auth(
@@ -241,25 +516,12 @@ impl AttachClient {
             ));
         }
 
-        let mut ws = base
-            .join(location)
-            .map_err(|error| AttachError::Config(format!("cannot resolve Mux URL: {error}")))?;
-        match ws.scheme() {
-            "http" => ws.set_scheme("ws").map_err(|_| {
-                AttachError::Config("cannot convert the Mux URL to ws://".to_string())
-            })?,
-            "ws" => {}
-            _ => {
-                return Err(AttachError::Config(
-                    "the Mux location is not a plain WebSocket URL".to_string(),
-                ));
-            }
-        }
+        let ws = resolve_mux_url(&base, location)?;
         let origin = base.origin().ascii_serialization();
         let mut request = ws
             .as_str()
             .into_client_request()
-            .map_err(|error| AttachError::WebSocket(error.to_string()))?;
+            .map_err(|error| AttachError::websocket("building the WebSocket request", error))?;
         request.headers_mut().insert(
             "cookie",
             tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&cookie)
@@ -270,22 +532,60 @@ impl AttachClient {
             tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&origin)
                 .map_err(|error| AttachError::Config(error.to_string()))?,
         );
-        let (socket, _) = connect_async(request)
-            .await
-            .map_err(|error| AttachError::WebSocket(error.to_string()))?;
+        let socket = match config.request_timeout {
+            Some(timeout) => match tokio::time::timeout(timeout, connect_async(request)).await {
+                Ok(result) => {
+                    result
+                        .map_err(|error| AttachError::websocket("WebSocket handshake", error))?
+                        .0
+                }
+                Err(_elapsed) => {
+                    return Err(AttachError::Timeout {
+                        operation: "WebSocket handshake".to_string(),
+                        source: None,
+                    })
+                }
+            },
+            None => {
+                connect_async(request)
+                    .await
+                    .map_err(|error| AttachError::websocket("WebSocket handshake", error))?
+                    .0
+            }
+        };
+
+        let (commands, commands_rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(AttachShared {
+            commands,
+            state: StdMutex::new(MuxState {
+                streams: HashMap::new(),
+                terminal: None,
+            }),
+        });
+        let task = tokio::spawn(mux_task(socket, commands_rx, Arc::clone(&shared)));
 
         Ok(Self {
             base_url: base,
             cookie,
             http,
             request_timeout: config.request_timeout,
-            socket,
+            shared,
+            task: Some(task),
         })
     }
 
     /// Read the web application's visible Session rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AttachError::Closed`] after [`AttachClient::close`] or after
+    /// the WebSocket has ended, [`AttachError::Auth`] when the API cookie is
+    /// rejected (HTTP 401), [`AttachError::Http`] or [`AttachError::Timeout`]
+    /// for a failed or timed-out request, [`AttachError::Remote`] for a typed
+    /// Remote failure, and [`AttachError::Protocol`] for a response envelope
+    /// that does not match the Remote protocol.
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, AttachError> {
-        let value = self.call("session/list", json!({ "_request": {} })).await?;
+        let value = self.call("session/list", list_sessions_payload()).await?;
         let list: SessionListValue = serde_json::from_value(value)?;
         Ok(list.items)
     }
@@ -293,35 +593,98 @@ impl AttachClient {
     /// Follow one Session's durable log and, by default, its live assistant
     /// streaming frames. The first yielded frame is normally the opening
     /// `snapshot` carrying the session history.
+    ///
+    /// Follow handles multiplex over the client's single WebSocket without
+    /// borrowing the client, so callers may keep several follows open while
+    /// still calling [`AttachClient::list_sessions`] or opening more follows.
+    /// Dropping a handle asks the server to cancel its stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AttachError::Closed`] after the client is closed or its
+    /// WebSocket has ended; otherwise a configuration, encoding, WebSocket, or
+    /// timeout error from queueing the `open` frame.
     pub async fn follow_session(
-        &mut self,
+        &self,
         session_id: &str,
         options: FollowOptions,
-    ) -> Result<FollowHandle<'_>, AttachError> {
-        let mut request = json!({
-            "address": { "kind": "session", "sessionId": session_id }
-        });
-        if let Some(max_messages) = options.max_messages {
-            request["maxMessages"] = json!(max_messages);
-        }
-        if options.assistant_stream {
-            request["assistantStream"] = json!(true);
+    ) -> Result<FollowHandle, AttachError> {
+        if let Some(error) = self.shared.terminal_error_if_closed() {
+            return Err(error);
         }
         let stream_id = Uuid::new_v4().simple().to_string();
-        self.send_frame(json!({
-            "type": "open",
-            "streamId": stream_id,
-            "endpoint": "session/follow",
-            "payload": { "args": { "request": request } }
-        }))
-        .await?;
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        {
+            let mut state = self.shared.lock();
+            if let Some(terminal) = state.terminal.clone() {
+                return Err(terminal_into_error(terminal));
+            }
+            state.streams.insert(stream_id.clone(), events_tx);
+        }
+        let frame = follow_open_frame(&stream_id, follow_request(session_id, &options));
+        let text = serde_json::to_string(&frame)?;
+        if let Err(error) = self.shared.send_text(text).await {
+            self.shared.remove_stream(&stream_id);
+            return Err(error);
+        }
         Ok(FollowHandle {
-            client: self,
             stream_id,
+            events: events_rx,
+            shared: Arc::clone(&self.shared),
+            ended: false,
+            cancelled: false,
         })
     }
 
-    async fn call(&self, endpoint: &str, args: Value) -> Result<Value, AttachError> {
+    /// Send a WebSocket Close frame and wait for the background task to stop.
+    ///
+    /// After it returns the client is closed and further calls return
+    /// [`AttachError::Closed`]. The wait is bounded by `request_timeout` when
+    /// configured, otherwise by five seconds; a timeout aborts the task and
+    /// returns [`AttachError::Timeout`]. Calling `close` on a closed client is
+    /// a no-op.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AttachError::Timeout`] if the background task does not stop
+    /// within its bound, or [`AttachError::WebSocket`] if the task terminated
+    /// abnormally.
+    pub async fn close(&mut self) -> Result<(), AttachError> {
+        let Some(mut task) = self.task.take() else {
+            return Ok(());
+        };
+        let _ = self.shared.commands.send(MuxCommand::Close);
+        let wait = self
+            .request_timeout
+            .unwrap_or_else(|| Duration::from_secs(5));
+        let result = match tokio::time::timeout(wait, &mut task).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                if error.is_cancelled() {
+                    Ok(())
+                } else {
+                    Err(AttachError::WebSocket {
+                        message: format!("the attach background task failed: {error}"),
+                        source: None,
+                    })
+                }
+            }
+            Err(_elapsed) => {
+                task.abort();
+                Err(AttachError::Timeout {
+                    operation: "closing the Remote WebSocket".to_string(),
+                    source: None,
+                })
+            }
+        };
+        mark_client_closed(&self.shared);
+        result
+    }
+
+    async fn call(&self, endpoint: &str, payload: Value) -> Result<Value, AttachError> {
+        if let Some(error) = self.shared.terminal_error_if_closed() {
+            return Err(error);
+        }
         let rpc_id = Uuid::new_v4().to_string();
         let url = self
             .base_url
@@ -331,7 +694,7 @@ impl AttachClient {
             "type": "client-request",
             "rpcId": rpc_id,
             "method": endpoint,
-            "payload": { "args": args }
+            "payload": payload
         });
         let mut request = self
             .http
@@ -345,7 +708,7 @@ impl AttachClient {
         let response = request
             .send()
             .await
-            .map_err(|error| AttachError::Http(format!("{endpoint}: {error}")))?;
+            .map_err(|error| AttachError::http(endpoint, error))?;
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(AttachError::Auth(format!(
@@ -353,92 +716,224 @@ impl AttachClient {
             )));
         }
         if !status.is_success() {
-            return Err(AttachError::Http(format!(
-                "{endpoint} answered HTTP {}",
-                status.as_u16()
-            )));
+            return Err(AttachError::Http {
+                message: format!("{endpoint} answered HTTP {}", status.as_u16()),
+                source: None,
+            });
         }
         let value: Value = response
             .json()
             .await
-            .map_err(|error| AttachError::Http(format!("{endpoint}: {error}")))?;
+            .map_err(|error| AttachError::http(format!("{endpoint} response"), error))?;
         parse_rpc_response(value, &rpc_id)
     }
+}
 
-    async fn send_frame(&mut self, frame: Value) -> Result<(), AttachError> {
-        let text = serde_json::to_string(&frame)?;
-        self.socket
-            .send(Message::Text(text.into()))
-            .await
-            .map_err(|error| AttachError::WebSocket(error.to_string()))
+/// One active `session/follow` stream, multiplexed over its client's single
+/// WebSocket. Dropping the handle asks the server to cancel the logical
+/// stream; [`FollowHandle::cancel`] does the same while reporting a failure to
+/// queue the cancel frame.
+pub struct FollowHandle {
+    stream_id: String,
+    events: mpsc::UnboundedReceiver<StreamEvent>,
+    shared: Arc<AttachShared>,
+    ended: bool,
+    cancelled: bool,
+}
+
+impl fmt::Debug for FollowHandle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FollowHandle")
+            .field("stream_id", &self.stream_id)
+            .field("ended", &self.ended)
+            .finish_non_exhaustive()
     }
 }
 
-/// One active `session/follow` stream. The stream borrows its client because
-/// the API multiplexes logical streams over the client's single WebSocket.
-pub struct FollowHandle<'a> {
-    client: &'a mut AttachClient,
-    stream_id: String,
-}
-
-impl FollowHandle<'_> {
+impl FollowHandle {
     /// Read the next frame from this follow stream. `Ok(None)` means the
-    /// server ended the stream cleanly.
+    /// server ended the stream cleanly; after it, `next` keeps returning
+    /// `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AttachError::Remote`] when the server sent a stream error,
+    /// [`AttachError::Protocol`] for a stream error frame with no error
+    /// object, or [`AttachError::Closed`] / [`AttachError::WebSocket`] when
+    /// the owning client was closed or its socket ended before a clean `end`.
     pub async fn next(&mut self) -> Result<Option<Value>, AttachError> {
-        loop {
-            let Some(message) = self.client.socket.next().await else {
-                return Err(AttachError::WebSocket(
-                    "the Remote WebSocket closed".to_string(),
-                ));
-            };
-            let message = message.map_err(|error| AttachError::WebSocket(error.to_string()))?;
-            match message {
-                Message::Text(text) => {
-                    let frame: Value = serde_json::from_str(text.as_str())?;
-                    let Some(stream_id) = frame.get("streamId").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if stream_id != self.stream_id {
-                        continue;
-                    }
-                    match frame.get("type").and_then(Value::as_str) {
-                        Some("item") => {
-                            return Ok(Some(frame.get("value").cloned().unwrap_or(Value::Null)));
-                        }
-                        Some("end") => return Ok(None),
-                        Some("error") => {
-                            if let Some(error) = frame.get("error") {
-                                return Err(remote_error(error));
-                            }
-                            return Err(AttachError::Protocol(
-                                "a Remote stream error carried no error object".to_string(),
-                            ));
-                        }
-                        _ => continue,
-                    }
-                }
-                Message::Ping(payload) => {
-                    self.client
-                        .socket
-                        .send(Message::Pong(payload))
-                        .await
-                        .map_err(|error| AttachError::WebSocket(error.to_string()))?;
-                }
-                Message::Close(_) => {
-                    return Err(AttachError::WebSocket(
-                        "the Remote WebSocket closed".to_string(),
-                    ));
-                }
-                Message::Pong(_) | Message::Binary(_) | Message::Frame(_) => {}
+        if self.ended {
+            return Ok(None);
+        }
+        match self.events.recv().await {
+            Some(StreamEvent::Item(value)) => Ok(Some(value)),
+            Some(StreamEvent::End) => {
+                self.ended = true;
+                Ok(None)
+            }
+            Some(StreamEvent::Error(error)) => {
+                self.ended = true;
+                Err(error)
+            }
+            None => {
+                self.ended = true;
+                Err(self.shared.terminal_error())
             }
         }
     }
 
     /// Ask the server to cancel this stream without closing the WebSocket.
-    pub async fn cancel(&mut self) -> Result<(), AttachError> {
+    /// Consumes the handle so it cannot be read after cancellation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AttachError::Closed`] / [`AttachError::WebSocket`] if the
+    /// owning client's socket is no longer available to send the cancel frame,
+    /// or a serialization error if the frame cannot be encoded.
+    pub async fn cancel(mut self) -> Result<(), AttachError> {
+        self.cancelled = true;
+        self.shared.remove_stream(&self.stream_id);
         let frame = json!({ "type": "cancel", "streamId": self.stream_id });
-        self.client.send_frame(frame).await
+        let text = serde_json::to_string(&frame)?;
+        self.shared.send_text(text).await
     }
+}
+
+impl Drop for FollowHandle {
+    fn drop(&mut self) {
+        self.shared.remove_stream(&self.stream_id);
+        if self.cancelled || self.ended {
+            return;
+        }
+        let frame = json!({ "type": "cancel", "streamId": self.stream_id });
+        if let Ok(text) = serde_json::to_string(&frame) {
+            self.shared.send_text_nowait(text);
+        }
+    }
+}
+
+/// The background owner of the authenticated WebSocket. It continuously reads
+/// frames (answering pings), serializes outbound frames, and fans logical
+/// stream frames out to the matching [`FollowHandle`].
+async fn mux_task(
+    mut socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    mut commands: mpsc::UnboundedReceiver<MuxCommand>,
+    shared: Arc<AttachShared>,
+) {
+    loop {
+        tokio::select! {
+            incoming = socket.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Err(terminal) = dispatch_stream_text(text.as_str(), &shared) {
+                            finish_mux(&shared, terminal);
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if let Err(error) = socket.send(Message::Pong(payload)).await {
+                            let message = format!("answering a gateway Ping failed: {error}");
+                            finish_mux(&shared, Terminal::WebSocket(message));
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) => {
+                        finish_mux(&shared, Terminal::WebSocket(
+                            "the Remote WebSocket was closed by the server".to_string(),
+                        ));
+                        break;
+                    }
+                    Some(Ok(Message::Pong(_) | Message::Binary(_) | Message::Frame(_))) => {}
+                    Some(Err(error)) => {
+                        finish_mux(&shared, Terminal::WebSocket(
+                            format!("reading the Remote WebSocket failed: {error}"),
+                        ));
+                        break;
+                    }
+                    None => {
+                        finish_mux(&shared, Terminal::WebSocket(
+                            "the Remote WebSocket closed".to_string(),
+                        ));
+                        break;
+                    }
+                }
+            }
+            command = commands.recv() => {
+                match command {
+                    Some(MuxCommand::Send { text, ack }) => {
+                        if let Err(error) = socket.send(Message::Text(text.into())).await {
+                            let message = format!("sending a Remote frame failed: {error}");
+                            if let Some(ack) = ack {
+                                let _ = ack.send(Err(AttachError::WebSocket {
+                                    message: message.clone(),
+                                    source: Some(Box::new(error)),
+                                }));
+                            }
+                            finish_mux(&shared, Terminal::WebSocket(message));
+                            break;
+                        }
+                        if let Some(ack) = ack {
+                            let _ = ack.send(Ok(()));
+                        }
+                    }
+                    Some(MuxCommand::Close | MuxCommand::Shutdown) => {
+                        let _ = socket.send(Message::Close(None)).await;
+                        let _ = socket.flush().await;
+                        finish_mux(&shared, Terminal::ClientClosed);
+                        break;
+                    }
+                    None => {
+                        let _ = socket.send(Message::Close(None)).await;
+                        finish_mux(&shared, Terminal::ClientClosed);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn dispatch_stream_text(text: &str, shared: &AttachShared) -> Result<(), Terminal> {
+    let frame: Value = serde_json::from_str(text).map_err(|error| {
+        Terminal::Protocol(format!(
+            "the Remote WebSocket sent a frame that is not JSON: {error}"
+        ))
+    })?;
+    let Some(stream_id) = frame.get("streamId").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    match frame.get("type").and_then(Value::as_str) {
+        Some("item") => {
+            let value = frame.get("value").cloned().unwrap_or(Value::Null);
+            let mut state = shared.lock();
+            let send_failed = state
+                .streams
+                .get(stream_id)
+                .is_some_and(|sender| sender.send(StreamEvent::Item(value)).is_err());
+            if send_failed {
+                state.streams.remove(stream_id);
+            }
+        }
+        Some("end") => {
+            if let Some(sender) = shared.lock().streams.remove(stream_id) {
+                let _ = sender.send(StreamEvent::End);
+            }
+        }
+        Some("error") => {
+            let error = match frame.get("error") {
+                Some(error) => remote_error(error),
+                None => AttachError::Protocol(
+                    "a Remote stream error carried no error object".to_string(),
+                ),
+            };
+            if let Some(sender) = shared.lock().streams.remove(stream_id) {
+                let _ = sender.send(StreamEvent::Error(error));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn parse_rpc_response(value: Value, rpc_id: &str) -> Result<Value, AttachError> {
@@ -483,6 +978,62 @@ fn remote_error(error: &Value) -> AttachError {
     }
 }
 
+fn list_sessions_payload() -> Value {
+    // Upstream's generated `session/list` signature names its only parameter
+    // `_request`; the Remote payload must carry exactly that one argument.
+    json!({ "args": { "_request": {} } })
+}
+
+fn follow_request(session_id: &str, options: &FollowOptions) -> Value {
+    let mut request = json!({
+        "address": { "kind": "session", "sessionId": session_id }
+    });
+    if let Some(max_messages) = options.max_messages {
+        request["maxMessages"] = json!(max_messages);
+    }
+    if options.assistant_stream {
+        request["assistantStream"] = json!(true);
+    }
+    request
+}
+
+fn follow_open_frame(stream_id: &str, request: Value) -> Value {
+    json!({
+        "type": "open",
+        "streamId": stream_id,
+        "endpoint": "session/follow",
+        "payload": { "args": { "request": request } }
+    })
+}
+
+fn resolve_mux_url(base: &Url, location: &str) -> Result<Url, AttachError> {
+    let mut ws = base
+        .join(location)
+        .map_err(|error| AttachError::Config(format!("cannot resolve Mux URL: {error}")))?;
+    let same_origin = ws.host_str() == base.host_str()
+        && ws.port_or_known_default() == base.port_or_known_default()
+        && ws.username().is_empty()
+        && ws.password().is_none();
+    if !same_origin || !is_loopback_host(&ws) {
+        return Err(AttachError::Config(
+            "the Mux location must stay on the same loopback origin as the attach base URL"
+                .to_string(),
+        ));
+    }
+    match ws.scheme() {
+        "http" => ws
+            .set_scheme("ws")
+            .map_err(|_| AttachError::Config("cannot convert the Mux URL to ws://".to_string()))?,
+        "ws" => {}
+        _ => {
+            return Err(AttachError::Config(
+                "the Mux location is not a plain WebSocket URL".to_string(),
+            ));
+        }
+    }
+    Ok(ws)
+}
+
 fn is_loopback_host(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
@@ -514,6 +1065,88 @@ mod tests {
     }
 
     #[test]
+    fn the_mux_location_must_stay_on_the_loopback_origin() {
+        let base = Url::parse("http://127.0.0.1:3080/").unwrap();
+        assert_eq!(
+            resolve_mux_url(&base, "./api/remote.mux").unwrap().as_str(),
+            "ws://127.0.0.1:3080/api/remote.mux"
+        );
+        assert_eq!(
+            resolve_mux_url(&base, "ws://127.0.0.1:3080/api/remote.mux")
+                .unwrap()
+                .as_str(),
+            "ws://127.0.0.1:3080/api/remote.mux"
+        );
+        for location in [
+            "http://192.168.1.10:3080/api/remote.mux",
+            "ws://attacker.example/api/remote.mux",
+            "http://localhost:3080/api/remote.mux",
+            "http://127.0.0.1:9999/api/remote.mux",
+            "//attacker.example/api/remote.mux",
+            "https://127.0.0.1:3080/api/remote.mux",
+            "wss://127.0.0.1:3080/api/remote.mux",
+        ] {
+            assert!(
+                matches!(
+                    resolve_mux_url(&base, location),
+                    Err(AttachError::Config(_))
+                ),
+                "location should be refused: {location}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_follow_request_uses_the_web_remote_shape() {
+        let request = follow_request(
+            "session-1",
+            &FollowOptions::default()
+                .with_max_messages(80)
+                .with_assistant_stream(true),
+        );
+        assert_eq!(
+            request,
+            json!({
+                "address": { "kind": "session", "sessionId": "session-1" },
+                "maxMessages": 80,
+                "assistantStream": true
+            })
+        );
+        assert_eq!(
+            follow_request(
+                "session-2",
+                &FollowOptions::default().with_assistant_stream(false)
+            ),
+            json!({ "address": { "kind": "session", "sessionId": "session-2" } })
+        );
+        assert_eq!(
+            follow_open_frame("stream-1", request),
+            json!({
+                "type": "open",
+                "streamId": "stream-1",
+                "endpoint": "session/follow",
+                "payload": {
+                    "args": {
+                        "request": {
+                            "address": { "kind": "session", "sessionId": "session-1" },
+                            "maxMessages": 80,
+                            "assistantStream": true
+                        }
+                    }
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn the_list_request_uses_the_web_remote_shape() {
+        assert_eq!(
+            list_sessions_payload(),
+            json!({ "args": { "_request": {} } })
+        );
+    }
+
+    #[test]
     fn a_remote_response_is_unwrapped_and_errors_keep_their_code() {
         let ok = json!({
             "type": "server-response",
@@ -539,27 +1172,11 @@ mod tests {
     }
 
     #[test]
-    fn the_follow_request_uses_the_web_remote_shape() {
-        let options = FollowOptions {
-            assistant_stream: true,
-            max_messages: Some(80),
-        };
-        let mut request = json!({
-            "address": { "kind": "session", "sessionId": "session-1" }
-        });
-        if let Some(max_messages) = options.max_messages {
-            request["maxMessages"] = json!(max_messages);
-        }
-        if options.assistant_stream {
-            request["assistantStream"] = json!(true);
-        }
-        assert_eq!(
-            request,
-            json!({
-                "address": { "kind": "session", "sessionId": "session-1" },
-                "maxMessages": 80,
-                "assistantStream": true
-            })
-        );
+    fn the_config_debug_redacts_its_token() {
+        let config = AttachConfig::new("http://127.0.0.1:3080/", "live-secret-token")
+            .with_request_timeout(Duration::from_secs(5));
+        let rendered = format!("{config:?}");
+        assert!(rendered.contains("<redacted>"));
+        assert!(!rendered.contains("live-secret-token"));
     }
 }

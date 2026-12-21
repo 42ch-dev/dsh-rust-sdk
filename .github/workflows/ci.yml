@@ -46,13 +46,22 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
-      - name: Build
+      - name: Build (default)
+        run: cargo build --all-targets
+
+      - name: Clippy (default)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test (default)
+        run: cargo test
+
+      - name: Build (attach)
         run: cargo build --all-targets --features attach
 
-      - name: Clippy
+      - name: Clippy (attach)
         run: cargo clippy --all-targets --features attach -- -D warnings
 
-      - name: Test
+      - name: Test (attach)
         run: cargo test --features attach
 
   # Keyless live-runtime guard (launch spec §9 item 4): installs ONE exact

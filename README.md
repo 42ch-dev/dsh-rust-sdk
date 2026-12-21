@@ -6,7 +6,7 @@ English | [中文](README.zh.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
-[![Tests](https://img.shields.io/badge/tests-211%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-230%20passing-brightgreen)](#testing)
 
 See the [CHANGELOG](CHANGELOG.md) for the release history, and the
 [architecture overview](.agents/specs/architecture/overview.md) for the current design and the
@@ -524,11 +524,14 @@ deepseek-harness-sdk = { version = "...", features = ["attach"] }
 use deepseek_harness_sdk::{AttachClient, AttachConfig, FollowOptions};
 use std::time::Duration;
 
-let mut client = AttachClient::connect(AttachConfig {
-    base_url: "http://127.0.0.1:3080/".into(),
-    token: "<launch token from the dsh web: URL>".into(),
-    request_timeout: Some(Duration::from_secs(20)),
-}).await?;
+let mut client = AttachClient::connect(
+    AttachConfig::new(
+        "http://127.0.0.1:3080/",
+        "<launch token from the dsh web: URL>",
+    )
+    .with_request_timeout(Duration::from_secs(20)),
+)
+.await?;
 
 for session in client.list_sessions().await? {
     println!("{} {:?}", session.session_id, session.cwd);
@@ -538,17 +541,28 @@ let mut follow = client.follow_session("session-…", FollowOptions::default()).
 while let Some(frame) = follow.next().await? {
     println!("{frame}");
 }
+follow.cancel().await?;
+client.close().await?;
 ```
 
 `list_sessions` wraps `session/list`; `follow_session` opens `session/follow`
 and yields the web application's raw frames: an opening snapshot carrying the
 history window, then durable session events and (by default) the web client's
 assistant streaming frames. `FollowOptions` controls the history window and
-whether `assistantStream` is requested. The launch token is exchanged at
-`/connect` for an API cookie and is never written to disk; only plain loopback
-`http://` is accepted (a TLS listener is not supported by this adapter). The
-adapter is a separate client and does not change the meaning of
-`DeepSeekHarness`.
+whether `assistantStream` is requested. A background task owns the
+authenticated `/api/remote.mux` WebSocket and answers the gateway's Ping
+heartbeat even while you are idle, so the API cookie is not revoked. Follow
+handles do not borrow the client: several streams (or `list_sessions` calls)
+can run concurrently, dropping a handle cancels that stream, and `cancel`
+consumes it. `request_timeout` bounds `/connect`, the WebSocket handshake,
+unary calls, and `close`. The launch token is exchanged at `/connect` for an
+API cookie and is never written to disk; only plain loopback `http://` is
+accepted (a TLS listener is not supported by this adapter), proxies are
+bypassed, and the `/connect` redirect is followed only when its Mux
+`Location` stays on the same loopback host and port. The adapter is a separate
+client and does not change the meaning of `DeepSeekHarness`. The upstream
+endpoint, envelope, and heartbeat pins are in the [web Remote attach
+spec](.agents/specs/api/dsh-web-remote-attach.md).
 
 ## Environment variables
 
@@ -639,10 +653,16 @@ Each row names what it was and what replaces it:
   explicit skip notice and passes, so `cargo test` is green with no runtime
   and no credentials present. npm's `.cmd`/`.ps1` shims are skipped by the
   resolver, not launched.
+- `cargo test --features attach` — the local loopback mock HTTP + WebSocket
+  suite (`tests/attach_mock.rs`) covering the token exchange, security checks,
+  `session/list`, `session/follow`, concurrent streams, drop/cancel, Ping/Pong
+  keepalive, and close. CI runs both the default-feature and `--features
+  attach` gates on Ubuntu, Windows, and macOS.
 - `tests/web_attach.rs` — an environment-gated live check for the optional
-  `attach` feature (`DSH_WEB_ATTACH_URL` and `DSH_WEB_ATTACH_TOKEN`); it lists
-  the running web sessions and reads a follow snapshot, and prints an explicit
-  skip notice when either variable is absent.
+  `attach` feature (`DSH_WEB_ATTACH_URL` and `DSH_WEB_ATTACH_TOKEN`, plus the
+  optional `DSH_WEB_ATTACH_SESSION_ID`); it lists the running web sessions and
+  reads a follow snapshot, and prints an explicit skip notice when the URL or
+  token is absent.
 
 ## Platform support & MSRV
 

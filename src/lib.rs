@@ -77,8 +77,11 @@
 //! immediately; `close` remains the graceful ladder. The startup
 //! `serverInfo` is retained by `server_info` on both client layers.
 //!
-//! The crate still owns a headless SDK-profile runtime. Attaching to a DSH
-//! desktop/web application the user already runs is separate future work; see
+//! The default crate owns a headless SDK-profile runtime. The optional
+//! `attach` feature adds a separate web adapter (`AttachClient` /
+//! `AttachConfig`) that reads a DSH web application the user already runs over
+//! its loopback HTTP Remote API and authenticated `/api/remote.mux` WebSocket;
+//! it does not change `DeepSeekHarness` or the stdio method set. See
 //! `.agents/specs/architecture/overview.md`.
 //!
 //! # Deliberate divergences

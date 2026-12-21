@@ -2,7 +2,7 @@
 
 ## Scope
 
-The map of the crate: what exists today, how a host owns a runtime, and the optional **attach to a running DSH web application** adapter. It leaves the normative details to the sibling specs: the process layer in [`../runtime/dsh-runtime-process-lifecycle.md`](../runtime/dsh-runtime-process-lifecycle.md), the launch/home contract in [`../runtime/dsh-runtime-launch-contract.md`](../runtime/dsh-runtime-launch-contract.md), and the wire contract in [`../api/dsh-sdk-wire-parity-surface.md`](../api/dsh-sdk-wire-parity-surface.md).
+The map of the crate: what exists today, how a host owns a runtime, and the optional **attach to a running DSH web application** adapter. It leaves the normative details to the sibling specs: the process layer in [`../runtime/dsh-runtime-process-lifecycle.md`](../runtime/dsh-runtime-process-lifecycle.md), the launch/home contract in [`../runtime/dsh-runtime-launch-contract.md`](../runtime/dsh-runtime-launch-contract.md), the stdio wire contract in [`../api/dsh-sdk-wire-parity-surface.md`](../api/dsh-sdk-wire-parity-surface.md), and the web Remote attach contract in [`../api/dsh-web-remote-attach.md`](../api/dsh-web-remote-attach.md).
 
 ## Current state
 
@@ -158,23 +158,46 @@ The attach adapter is a separate client, not a change of meaning for
    an API cookie, and opens the `/api/remote.mux` WebSocket. The token is used
    only in that exchange and is never written to disk; `AttachConfig` redacts it
    in `Debug`. Only plain `http://` loopback origins are accepted; a TLS
-   listener is deliberately outside this adapter's surface.
-2. **Session reads.** `AttachClient::list_sessions` calls the web
-   `session/list` Remote method. `AttachClient::follow_session` opens the
-   `session/follow` Remote stream, with `FollowOptions` choosing whether the
-   web client's assistant streaming frames are requested and how many
-   messages the opening snapshot carries. `FollowHandle::next` yields raw
-   `serde_json::Value` frames and `FollowHandle::cancel` cancels the logical
-   stream without closing the authenticated socket.
+   listener is deliberately outside this adapter's surface. The HTTP client
+   bypasses proxies, does not follow redirects, and only connects the Mux
+   WebSocket after the resolved `Location` is verified to stay on the same
+   loopback host and port. The token is stripped from transport error text and
+   sources. `request_timeout` bounds `/connect`, the WebSocket handshake, unary
+   calls, and graceful close.
+2. **Multiplexed session reads and heartbeat.** A background mux task owns the
+   single authenticated WebSocket and continuously reads it, answering the
+   Gateway's `Ping` frames with `Pong` even while the caller is idle (the
+   Gateway pings every 2 s by default, terminates after two missed heartbeats,
+   and revokes the API cookie when the socket closes). It routes logical
+   stream frames by `streamId` to per-stream channels. `AttachClient::list_sessions`
+   calls the web `session/list` Remote method. `AttachClient::follow_session(&self)`
+   opens the `session/follow` Remote stream, with `FollowOptions` choosing
+   whether the web client's assistant streaming frames are requested and how
+   many messages the opening snapshot carries. Follow handles do not borrow the
+   client: several follows can stay open while unary calls or more opens run.
+   `FollowHandle::next` yields raw `serde_json::Value` frames; dropping a live
+   handle enqueues a `cancel`, `FollowHandle::cancel(self)` consumes the handle
+   and reports a send failure. `AttachClient::close(&mut self)` sends a
+   WebSocket Close frame and waits for the task to stop; dropping the client
+   sends a best-effort shutdown that closes the socket. Public config, options,
+   error, and summary types are `#[non_exhaustive]`; `AttachClient` and
+   `FollowHandle` implement `Debug` with the cookie redacted, and transport
+   errors keep their source while exposing a typed timeout.
 3. **Scope.** The adapter closes the API socket when the `AttachClient` drops.
    It does not mutate sessions, answer approvals, or resolve settings and
    plugins; those remain future application-API work. The owned runtime's
    stdio protocol and its sent method set are unchanged.
 
+The upstream endpoint, envelope, heartbeat, cookie-lifecycle, and security
+pins are recorded in [`../api/dsh-web-remote-attach.md`](../api/dsh-web-remote-attach.md).
 The adapter is behind the `attach` Cargo feature; the default build keeps the
-stdio client's dependency graph. `tests/web_attach.rs` is the environment-gated
-live check (`DSH_WEB_ATTACH_URL` + `DSH_WEB_ATTACH_TOKEN`) and skips explicitly
-when no web harness is running.
+stdio client's dependency graph. `tests/attach_mock.rs` is the local loopback
+mock HTTP + WebSocket suite (run with `cargo test --features attach`) covering
+the token exchange, security checks, list/follow, concurrency, cancel/drop,
+heartbeat, and close; `tests/web_attach.rs` is the environment-gated live check
+(`DSH_WEB_ATTACH_URL` + `DSH_WEB_ATTACH_TOKEN`, optional
+`DSH_WEB_ATTACH_SESSION_ID`) and skips explicitly when no web harness is
+running. CI runs both the default-feature and `--features attach` gates.
 
 ### Deliberate limits
 
@@ -211,6 +234,7 @@ shape.
 ## Invariants
 
 - The default crate speaks the SDK stdio JSON-RPC 2.0 protocol and owns its headless SDK-profile runtime; it does not speak the DSH desktop/web application API or attach to an already-running DSH. The optional `attach` feature adds the separate `AttachClient` web adapter without changing `DeepSeekHarness` or the stdio method set.
+- The optional `attach` adapter keeps its `/api/remote.mux` socket alive with a background read loop that answers gateway heartbeats without caller polling; its wire surface, cookie lifecycle, and security pins are owned by `api/dsh-web-remote-attach.md`.
 - The crate never downloads, bundles, installs, discovers, or vendors a runtime; runtime acquisition stays bring-your-own.
 - The crate contains no `unsafe` code; Windows Job ownership stays behind the safe `win32job` wrapper.
 - Every spawned runtime is contained in a Unix process group or a Windows kill-on-close Job Object.

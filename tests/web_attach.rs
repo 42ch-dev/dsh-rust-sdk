@@ -8,10 +8,14 @@
 //! cargo test --features attach --test web_attach -- --nocapture
 //! ```
 //!
-//! Without those two variables the test skips with an explicit notice, like
-//! the real-runtime tiers. It never prints the token.
+//! `DSH_WEB_ATTACH_SESSION_ID` optionally selects the session to follow;
+//! otherwise the first listed session is used. Without the URL and token the
+//! test skips with an explicit notice, like the real-runtime tiers. It never
+//! prints the token.
 
 #![cfg(feature = "attach")]
+
+use std::time::Duration;
 
 use deepseek_harness_sdk::{AttachClient, AttachConfig, FollowOptions};
 
@@ -24,33 +28,31 @@ async fn attach_lists_sessions_and_follows_a_snapshot() {
         eprintln!("web_attach skipped: set DSH_WEB_ATTACH_URL and DSH_WEB_ATTACH_TOKEN");
         return;
     };
-    let mut client = AttachClient::connect(AttachConfig {
-        base_url: url,
-        token,
-        request_timeout: Some(std::time::Duration::from_secs(20)),
-    })
+    let mut client = AttachClient::connect(
+        AttachConfig::new(url, token).with_request_timeout(Duration::from_secs(20)),
+    )
     .await
     .expect("attach to the running web harness");
 
     let sessions = client.list_sessions().await.expect("list web sessions");
     assert!(!sessions.is_empty(), "a running web harness has sessions");
-    let target = sessions
-        .iter()
-        .find(|session| {
-            session
-                .cwd
-                .as_deref()
-                .is_some_and(|cwd| cwd.ends_with("vn-code"))
-        })
-        .unwrap_or(&sessions[0]);
+    let selected = std::env::var("DSH_WEB_ATTACH_SESSION_ID")
+        .ok()
+        .filter(|session_id| !session_id.is_empty());
+    let target = match &selected {
+        Some(session_id) => sessions
+            .iter()
+            .find(|session| &session.session_id == session_id)
+            .unwrap_or_else(|| panic!("no listed session has id {session_id}")),
+        None => &sessions[0],
+    };
 
     let mut follow = client
         .follow_session(
             &target.session_id,
-            FollowOptions {
-                assistant_stream: true,
-                max_messages: Some(5),
-            },
+            FollowOptions::default()
+                .with_assistant_stream(true)
+                .with_max_messages(5),
         )
         .await
         .expect("open a session follow stream");
@@ -67,4 +69,5 @@ async fn attach_lists_sessions_and_follows_a_snapshot() {
         .get("records")
         .is_some_and(|records| records.is_array()));
     follow.cancel().await.expect("cancel the follow stream");
+    client.close().await.expect("close the attach client");
 }
