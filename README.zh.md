@@ -5,8 +5,8 @@
 [![Rust](https://img.shields.io/badge/rust-stable-orange?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
-[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
-[![Tests](https://img.shields.io/badge/tests-231%20passing-brightgreen)](#testing)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#平台支持与-msrv)
+[![Tests](https://img.shields.io/badge/tests-236%20passing-brightgreen)](#测试)
 
 发布历史见 [CHANGELOG](CHANGELOG.md)；当前设计与可选的接入已运行 Web DSH 的路径见
 [架构总览](.agents/specs/architecture/overview.md)。
@@ -489,7 +489,7 @@ follow.cancel().await?;
 client.close().await?;
 ```
 
-`list_sessions` 封装 `session/list`；`follow_session` 打开 `session/follow`，并逐帧交出 Web 应用的原始帧：带历史窗口的初始快照，之后是持久会话事件，以及（默认开启的）Web 客户端的助手流式帧。`FollowOptions` 控制历史窗口与是否请求 `assistantStream`。后台任务独占已认证的 `/api/remote.mux` WebSocket，并在调用方空闲时也会应答网关的 Ping 心跳，因此 API cookie 不会被吊销。follow 句柄不借用客户端：多个流（或 `list_sessions` 调用）可以并发运行，丢弃句柄会取消对应流，`cancel` 会消耗句柄。`request_timeout` 约束 `/connect`、WebSocket 握手、一元调用与 `close`。启动 token 只在 `/connect` 交换为 API cookie，绝不写入磁盘；只接受普通回环 `http://`（此适配器不支持 TLS 监听器），HTTP 客户端绕过代理，且仅当 `/connect` 重定向的 Mux `Location` 仍位于同一回环主机与端口时才继续连接。适配器是一个独立客户端，不改变 `DeepSeekHarness` 的含义。上游的端点、信封与心跳固定项见 [Web Remote attach 规格](.agents/specs/api/dsh-web-remote-attach.md)。
+`list_sessions` 封装 `session/list`；`follow_session` 打开 `session/follow`，并逐帧交出 Web 应用的原始帧：带历史窗口的初始快照，之后是持久会话事件，以及（默认开启的）Web 客户端的助手流式帧。`FollowOptions` 控制历史窗口与是否请求 `assistantStream`。后台任务独占已认证的 `/api/remote.mux` WebSocket，并在调用方空闲时也会应答网关的 Ping 心跳，因此 API cookie 不会被吊销。follow 句柄不借用客户端：多个流（或 `list_sessions` 调用）可以并发运行，丢弃句柄会取消对应流，`cancel` 会消耗句柄。每个 follow 流都有有界帧缓冲：若消费方处理不过来，该流会被取消，其句柄返回 `AttachError::StreamLagged`，而不会无限缓存或阻塞心跳。`request_timeout` 约束 `/connect`、WebSocket 握手、一元调用与 `close`（不约束打开 follow 流）。启动 token 只在 `/connect` 交换为 API cookie，绝不写入磁盘；只接受普通回环 `http://`（此适配器不支持 TLS 监听器），HTTP 客户端绕过代理，且仅当 `/connect` 重定向的 Mux `Location` 仍位于同一回环主机与端口时才继续连接。适配器是一个独立客户端，不改变 `DeepSeekHarness` 的含义。上游的端点、信封与心跳固定项见 [Web Remote attach 规格](.agents/specs/api/dsh-web-remote-attach.md)。
 
 ## 环境变量
 

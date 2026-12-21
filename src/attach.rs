@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
 
@@ -53,9 +54,10 @@ pub struct AttachConfig {
     /// The live launch token from the printed `?token=...` URL.
     pub token: String,
     /// Optional bound for the `/connect` exchange, the WebSocket handshake,
-    /// each unary Remote call, and a graceful `close`. `None` uses no bound
-    /// for the network operations, matching the stdio client's default;
-    /// `close` then falls back to a five-second bound.
+    /// each unary Remote call, and a graceful `close`. Opening a follow stream
+    /// is not bounded. `None` uses no bound for the network operations,
+    /// matching the stdio client's default; `close` then falls back to a
+    /// five-second bound.
     pub request_timeout: Option<Duration>,
 }
 
@@ -71,7 +73,7 @@ impl AttachConfig {
     }
 
     /// Bound the `/connect` exchange, WebSocket handshake, unary calls, and
-    /// graceful close by `timeout`.
+    /// graceful close by `timeout` (not opening or reading a follow stream).
     #[must_use]
     pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
         self.request_timeout = Some(timeout);
@@ -91,6 +93,13 @@ impl fmt::Debug for AttachConfig {
 }
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Maximum number of frames buffered for one follow stream before its
+/// consumer is considered lagging.
+const STREAM_BUFFER_CAPACITY: usize = 256;
+
+/// Bound for the best-effort Close frame write performed by the mux task.
+const CLOSE_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Errors raised while attaching to or reading from a running DSH web app.
 ///
@@ -134,6 +143,14 @@ pub enum AttachError {
         /// The underlying timeout error, when there is one.
         #[source]
         source: Option<BoxError>,
+    },
+    /// A follow stream fell behind its bounded per-stream frame buffer. The
+    /// stream was cancelled so the shared mux heartbeat and other streams stay
+    /// responsive.
+    #[error("attach follow stream fell behind its bounded buffer of {capacity} frames")]
+    StreamLagged {
+        /// Maximum number of frames buffered for one follow stream.
+        capacity: usize,
     },
     /// The client was closed, either by [`AttachClient::close`] or because its
     /// owner dropped it.
@@ -272,12 +289,17 @@ impl FollowOptions {
     }
 }
 
-type StreamSender = mpsc::UnboundedSender<StreamEvent>;
+type StreamSender = mpsc::Sender<StreamEvent>;
 
 enum StreamEvent {
     Item(Value),
     End,
     Error(AttachError),
+}
+
+struct StreamSlot {
+    sender: StreamSender,
+    lagged: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -288,7 +310,7 @@ enum Terminal {
 }
 
 struct MuxState {
-    streams: HashMap<String, StreamSender>,
+    streams: HashMap<String, Arc<StreamSlot>>,
     terminal: Option<Terminal>,
 }
 
@@ -445,6 +467,11 @@ impl AttachClient {
                 "attach refuses a non-loopback web harness address".to_string(),
             ));
         }
+        if !base.username().is_empty() || base.password().is_some() {
+            return Err(AttachError::Config(
+                "attach refuses a base URL containing userinfo".to_string(),
+            ));
+        }
         let token = config.token.trim();
         if token.is_empty() {
             return Err(AttachError::Config(
@@ -578,12 +605,14 @@ impl AttachClient {
     ///
     /// # Errors
     ///
-    /// Returns [`AttachError::Closed`] after [`AttachClient::close`] or after
-    /// the WebSocket has ended, [`AttachError::Auth`] when the API cookie is
-    /// rejected (HTTP 401), [`AttachError::Http`] or [`AttachError::Timeout`]
-    /// for a failed or timed-out request, [`AttachError::Remote`] for a typed
-    /// Remote failure, and [`AttachError::Protocol`] for a response envelope
-    /// that does not match the Remote protocol.
+    /// Returns [`AttachError::Closed`] after [`AttachClient::close`] or client
+    /// shutdown, [`AttachError::WebSocket`] when the WebSocket has ended
+    /// unexpectedly, [`AttachError::Auth`] when the API cookie is rejected
+    /// (HTTP 401), [`AttachError::Http`] or [`AttachError::Timeout`] for a
+    /// failed or timed-out request, [`AttachError::Remote`] for a typed Remote
+    /// failure, [`AttachError::Protocol`] for a response envelope that does
+    /// not match the Remote protocol, and [`AttachError::Json`] when the list
+    /// result cannot be decoded.
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, AttachError> {
         let value = self.call("session/list", list_sessions_payload()).await?;
         let list: SessionListValue = serde_json::from_value(value)?;
@@ -601,9 +630,14 @@ impl AttachClient {
     ///
     /// # Errors
     ///
-    /// Returns [`AttachError::Closed`] after the client is closed or its
-    /// WebSocket has ended; otherwise a configuration, encoding, WebSocket, or
-    /// timeout error from queueing the `open` frame.
+    /// Returns [`AttachError::Closed`] if the client was closed or shut down
+    /// before the stream could be opened, [`AttachError::WebSocket`] or
+    /// [`AttachError::Protocol`] if the client or its WebSocket has already
+    /// ended or fails while queueing the `open` frame, or
+    /// [`AttachError::Json`] if the `open` frame cannot be encoded.
+    ///
+    /// Opening a follow stream is not bounded by
+    /// [`AttachConfig::request_timeout`].
     pub async fn follow_session(
         &self,
         session_id: &str,
@@ -613,13 +647,17 @@ impl AttachClient {
             return Err(error);
         }
         let stream_id = Uuid::new_v4().simple().to_string();
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let (events_tx, events_rx) = mpsc::channel(STREAM_BUFFER_CAPACITY);
+        let slot = Arc::new(StreamSlot {
+            sender: events_tx,
+            lagged: AtomicBool::new(false),
+        });
         {
             let mut state = self.shared.lock();
             if let Some(terminal) = state.terminal.clone() {
                 return Err(terminal_into_error(terminal));
             }
-            state.streams.insert(stream_id.clone(), events_tx);
+            state.streams.insert(stream_id.clone(), Arc::clone(&slot));
         }
         let frame = follow_open_frame(&stream_id, follow_request(session_id, &options));
         let text = serde_json::to_string(&frame)?;
@@ -630,6 +668,7 @@ impl AttachClient {
         Ok(FollowHandle {
             stream_id,
             events: events_rx,
+            slot,
             shared: Arc::clone(&self.shared),
             ended: false,
             cancelled: false,
@@ -735,7 +774,8 @@ impl AttachClient {
 /// queue the cancel frame.
 pub struct FollowHandle {
     stream_id: String,
-    events: mpsc::UnboundedReceiver<StreamEvent>,
+    events: mpsc::Receiver<StreamEvent>,
+    slot: Arc<StreamSlot>,
     shared: Arc<AttachShared>,
     ended: bool,
     cancelled: bool,
@@ -762,19 +802,38 @@ impl FollowHandle {
     /// [`AttachError::Protocol`] for a stream error frame with no error
     /// object, or [`AttachError::Closed`] / [`AttachError::WebSocket`] when
     /// the owning client was closed or its socket ended before a clean `end`.
+    /// Returns [`AttachError::StreamLagged`] when this handle's bounded frame
+    /// buffer filled because it was not polled fast enough; that stream is
+    /// cancelled while the client and other streams remain usable.
     pub async fn next(&mut self) -> Result<Option<Value>, AttachError> {
         if self.ended {
             return Ok(None);
         }
+        if self.slot.lagged.load(Ordering::Acquire) {
+            self.ended = true;
+            return Err(AttachError::StreamLagged {
+                capacity: STREAM_BUFFER_CAPACITY,
+            });
+        }
         match self.events.recv().await {
-            Some(StreamEvent::Item(value)) => Ok(Some(value)),
-            Some(StreamEvent::End) => {
-                self.ended = true;
-                Ok(None)
-            }
-            Some(StreamEvent::Error(error)) => {
-                self.ended = true;
-                Err(error)
+            Some(event) => {
+                if self.slot.lagged.load(Ordering::Acquire) {
+                    self.ended = true;
+                    return Err(AttachError::StreamLagged {
+                        capacity: STREAM_BUFFER_CAPACITY,
+                    });
+                }
+                match event {
+                    StreamEvent::Item(value) => Ok(Some(value)),
+                    StreamEvent::End => {
+                        self.ended = true;
+                        Ok(None)
+                    }
+                    StreamEvent::Error(error) => {
+                        self.ended = true;
+                        Err(error)
+                    }
+                }
             }
             None => {
                 self.ended = true;
@@ -784,7 +843,9 @@ impl FollowHandle {
     }
 
     /// Ask the server to cancel this stream without closing the WebSocket.
-    /// Consumes the handle so it cannot be read after cancellation.
+    /// Consumes the handle so it cannot be read after cancellation. Calling it
+    /// after the stream already ended cleanly, or after it was cancelled for
+    /// lagging, is a no-op.
     ///
     /// # Errors
     ///
@@ -792,6 +853,9 @@ impl FollowHandle {
     /// owning client's socket is no longer available to send the cancel frame,
     /// or a serialization error if the frame cannot be encoded.
     pub async fn cancel(mut self) -> Result<(), AttachError> {
+        if self.ended || self.slot.lagged.load(Ordering::Acquire) {
+            return Ok(());
+        }
         self.cancelled = true;
         self.shared.remove_stream(&self.stream_id);
         let frame = json!({ "type": "cancel", "streamId": self.stream_id });
@@ -803,7 +867,7 @@ impl FollowHandle {
 impl Drop for FollowHandle {
     fn drop(&mut self) {
         self.shared.remove_stream(&self.stream_id);
-        if self.cancelled || self.ended {
+        if self.cancelled || self.ended || self.slot.lagged.load(Ordering::Acquire) {
             return;
         }
         let frame = json!({ "type": "cancel", "streamId": self.stream_id });
@@ -878,13 +942,12 @@ async fn mux_task(
                         }
                     }
                     Some(MuxCommand::Close | MuxCommand::Shutdown) => {
-                        let _ = socket.send(Message::Close(None)).await;
-                        let _ = socket.flush().await;
+                        close_mux_socket(&mut socket).await;
                         finish_mux(&shared, Terminal::ClientClosed);
                         break;
                     }
                     None => {
-                        let _ = socket.send(Message::Close(None)).await;
+                        close_mux_socket(&mut socket).await;
                         finish_mux(&shared, Terminal::ClientClosed);
                         break;
                     }
@@ -892,6 +955,14 @@ async fn mux_task(
             }
         }
     }
+}
+
+async fn close_mux_socket(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>) {
+    let close = async {
+        let _ = socket.send(Message::Close(None)).await;
+        let _ = socket.flush().await;
+    };
+    let _ = tokio::time::timeout(CLOSE_WRITE_TIMEOUT, close).await;
 }
 
 fn dispatch_stream_text(text: &str, shared: &AttachShared) -> Result<(), Terminal> {
@@ -906,18 +977,30 @@ fn dispatch_stream_text(text: &str, shared: &AttachShared) -> Result<(), Termina
     match frame.get("type").and_then(Value::as_str) {
         Some("item") => {
             let value = frame.get("value").cloned().unwrap_or(Value::Null);
-            let mut state = shared.lock();
-            let send_failed = state
-                .streams
-                .get(stream_id)
-                .is_some_and(|sender| sender.send(StreamEvent::Item(value)).is_err());
-            if send_failed {
-                state.streams.remove(stream_id);
+            let slot = shared.lock().streams.get(stream_id).cloned();
+            let Some(slot) = slot else {
+                return Ok(());
+            };
+            match slot.sender.try_send(StreamEvent::Item(value)) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    shared.lock().streams.remove(stream_id);
+                }
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    shared.lock().streams.remove(stream_id);
+                    slot.lagged.store(true, Ordering::Release);
+                    let frame = json!({ "type": "cancel", "streamId": stream_id });
+                    if let Ok(text) = serde_json::to_string(&frame) {
+                        shared.send_text_nowait(text);
+                    }
+                }
             }
         }
         Some("end") => {
-            if let Some(sender) = shared.lock().streams.remove(stream_id) {
-                let _ = sender.send(StreamEvent::End);
+            if let Some(slot) = shared.lock().streams.remove(stream_id) {
+                if slot.sender.try_send(StreamEvent::End).is_err() {
+                    slot.lagged.store(true, Ordering::Release);
+                }
             }
         }
         Some("error") => {
@@ -927,8 +1010,10 @@ fn dispatch_stream_text(text: &str, shared: &AttachShared) -> Result<(), Termina
                     "a Remote stream error carried no error object".to_string(),
                 ),
             };
-            if let Some(sender) = shared.lock().streams.remove(stream_id) {
-                let _ = sender.send(StreamEvent::Error(error));
+            if let Some(slot) = shared.lock().streams.remove(stream_id) {
+                if slot.sender.try_send(StreamEvent::Error(error)).is_err() {
+                    slot.lagged.store(true, Ordering::Release);
+                }
             }
         }
         _ => {}

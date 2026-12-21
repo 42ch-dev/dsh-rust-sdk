@@ -75,6 +75,7 @@ struct MockState {
     client_frames: StdMutex<Vec<Value>>,
     ws_cookie: StdMutex<Option<String>>,
     ws_origin: StdMutex<Option<String>>,
+    connect_requests: AtomicUsize,
     ws_connections: AtomicUsize,
     active_ws: AtomicUsize,
     ws_close_frames: AtomicUsize,
@@ -97,6 +98,7 @@ impl MockState {
             client_frames: StdMutex::new(Vec::new()),
             ws_cookie: StdMutex::new(None),
             ws_origin: StdMutex::new(None),
+            connect_requests: AtomicUsize::new(0),
             ws_connections: AtomicUsize::new(0),
             active_ws: AtomicUsize::new(0),
             ws_close_frames: AtomicUsize::new(0),
@@ -301,6 +303,7 @@ async fn handle_http(stream: TcpStream, state: Arc<MockState>) {
 
     let mut extra: Vec<(String, String)> = Vec::new();
     let body = if path == "/connect" && method == "GET" {
+        state.connect_requests.fetch_add(1, Ordering::SeqCst);
         if state.connect_status != 302 {
             let status = state.connect_status;
             write_http(&mut stream, status, None, &extra, "").await;
@@ -489,6 +492,23 @@ where
         .await;
         return;
     }
+    if session_id == "floods" {
+        for seq in 0..600_u64 {
+            let sent = send_ws_json(
+                sink,
+                json!({
+                    "type": "item",
+                    "streamId": stream_id,
+                    "value": { "type": "event", "sessionId": session_id, "seq": seq }
+                }),
+            )
+            .await;
+            if !sent {
+                return;
+            }
+        }
+        return;
+    }
     let _ = send_ws_json(
         sink,
         json!({
@@ -554,6 +574,26 @@ async fn non_loopback_and_empty_token_targets_are_rejected_locally() {
         .await
         .unwrap_err();
     assert!(matches!(error, AttachError::Config(_)), "{error}");
+}
+
+#[tokio::test]
+async fn userinfo_is_rejected_before_the_connect_exchange() {
+    let server = spawn_mock(MockConfig::default()).await;
+    for base_url in [
+        format!("http://user:pass@{}/", server.addr),
+        format!("http://user@{}/", server.addr),
+    ] {
+        let error = AttachClient::connect(AttachConfig::new(base_url, TOKEN))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AttachError::Config(_)), "{error}");
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        server.state.connect_requests.load(Ordering::SeqCst),
+        0,
+        "the launch token must not be sent when the base URL contains userinfo"
+    );
 }
 
 #[tokio::test]
@@ -739,6 +779,27 @@ async fn follow_stream_yields_snapshot_events_and_a_clean_end() {
 }
 
 #[tokio::test]
+async fn cancel_after_a_clean_end_is_a_no_op() {
+    let server = spawn_mock(MockConfig::default()).await;
+    let client = connect_to(&server, Duration::from_secs(2)).await;
+    wait_until(|| server.state.active_ws.load(Ordering::SeqCst) == 1).await;
+
+    let mut follow = client
+        .follow_session("ends", FollowOptions::default())
+        .await
+        .expect("open the follow stream");
+    while follow.next().await.unwrap().is_some() {}
+    let stream_id = server.state.stream_id_for_session("ends").unwrap();
+
+    follow.cancel().await.expect("cancel the ended stream");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !server.state.has_cancel(&stream_id),
+        "cancelling an already-ended stream must not send a cancel frame"
+    );
+}
+
+#[tokio::test]
 async fn follow_stream_reports_a_remote_stream_error() {
     let server = spawn_mock(MockConfig::default()).await;
     let client = connect_to(&server, Duration::from_secs(2)).await;
@@ -798,6 +859,41 @@ async fn follow_handles_are_concurrent_and_cancel_cleanly() {
     second.cancel().await.expect("cancel the second stream");
     wait_until(|| server.state.has_cancel(&second_stream)).await;
     assert_eq!(client.list_sessions().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_slow_follow_handle_is_bounded_and_cancelled_without_stopping_the_client() {
+    let config = MockConfig {
+        ping_interval: Some(Duration::from_millis(50)),
+        ..MockConfig::default()
+    };
+    let server = spawn_mock(config).await;
+    let client = connect_to(&server, Duration::from_secs(2)).await;
+    wait_until(|| server.state.active_ws.load(Ordering::SeqCst) == 1).await;
+
+    let mut follow = client
+        .follow_session("floods", FollowOptions::default())
+        .await
+        .expect("open the flood stream");
+    wait_until(|| server.state.stream_id_for_session("floods").is_some()).await;
+    let stream_id = server.state.stream_id_for_session("floods").unwrap();
+    wait_until(|| server.state.has_cancel(&stream_id)).await;
+
+    let error = tokio::time::timeout(Duration::from_secs(2), follow.next())
+        .await
+        .expect("a lagging handle must fail rather than wait for more frames")
+        .unwrap_err();
+    assert!(
+        matches!(error, AttachError::StreamLagged { capacity } if capacity > 0),
+        "{error}"
+    );
+
+    // The overflow cancelled only the lagging logical stream. The shared mux
+    // loop still answers heartbeats, and unary calls still see a live socket.
+    wait_until(|| server.state.pongs.load(Ordering::SeqCst) >= 1).await;
+    assert!(!server.state.heartbeat_closed.load(Ordering::SeqCst));
+    assert_eq!(client.list_sessions().await.unwrap().len(), 2);
+    assert_eq!(server.state.active_ws.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

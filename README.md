@@ -6,7 +6,7 @@ English | [中文](README.zh.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
-[![Tests](https://img.shields.io/badge/tests-231%20passing-brightgreen)](#testing)
+[![Tests](https://img.shields.io/badge/tests-236%20passing-brightgreen)](#testing)
 
 See the [CHANGELOG](CHANGELOG.md) for the release history, and the
 [architecture overview](.agents/specs/architecture/overview.md) for the current design and the
@@ -561,9 +561,12 @@ authenticated `/api/remote.mux` WebSocket and answers the gateway's Ping
 heartbeat even while you are idle, so the API cookie is not revoked. Follow
 handles do not borrow the client: several streams (or `list_sessions` calls)
 can run concurrently, dropping a handle cancels that stream, and `cancel`
-consumes it. `request_timeout` bounds `/connect`, the WebSocket handshake,
-unary calls, and `close`. The launch token is exchanged at `/connect` for an
-API cookie and is never written to disk; only plain loopback `http://` is
+consumes it. Each follow stream has a bounded frame buffer: if its consumer
+falls behind, that stream is cancelled and its handle returns
+`AttachError::StreamLagged` instead of buffering without bound or blocking the
+heartbeat. `request_timeout` bounds `/connect`, the WebSocket handshake,
+unary calls, and `close` (not opening a follow stream). The launch token is
+exchanged at `/connect` for an API cookie and is never written to disk; only plain loopback `http://` is
 accepted (a TLS listener is not supported by this adapter), proxies are
 bypassed, and the `/connect` redirect is followed only when its Mux
 `Location` stays on the same loopback host and port. The adapter is a separate
