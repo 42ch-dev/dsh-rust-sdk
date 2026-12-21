@@ -2,9 +2,11 @@
 
 [English](README.md) | 中文
 
-[![Rust](https://img.shields.io/badge/rust-stable-orange)](rust-toolchain.toml)
+[![Rust](https://img.shields.io/badge/rust-stable-orange?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
+[![Tests](https://img.shields.io/badge/tests-211%20passing-brightgreen)](#testing)
 
 发布历史见 [CHANGELOG](CHANGELOG.md)；当前设计与可选的接入已运行 Web DSH 的路径见
 [架构总览](.agents/specs/architecture/overview.md)。
@@ -13,8 +15,8 @@
 （DSH）运行时的 Rust 客户端 SDK。运行时即**在具名 profile 下启动的 `dsh`
 CLI**——本 crate 以 `dsh --profile sdk`（profile 默认值）把运行时作为
 子进程拉起，并讲它的 stdio JSON-RPC 2.0 协议。一个 crate，两层 API：
-Python 对齐的高层 API（`DeepSeekHarness` / `Session::run` /
-`RunResult`）与底层协议客户端（`HarnessClient`）。
+高层 API（`DeepSeekHarness`、`Session` 的运行/观察/等待与 `RunResult`）
+与底层协议客户端（`HarnessClient`）。
 
 本 crate 是官方
 [Python SDK](https://github.com/deepseek-ai/deepseek-harness) 的设计孪生，
@@ -73,10 +75,10 @@ crate 处于预发布线时，裸的 `cargo add deepseek-harness-sdk` 可能不�
 | `0.2.1-rc.2` | 已验证 | 无密钥握手；`dsh-v0.2.1-rc.2` 的 SDK 表面差异审计 |
 | `0.2.1-rc.1` | 已验证 | 无密钥握手；在 `dsh-v0.2.1-rc.1` 重新核对线上协议与启动契约 |
 
-crate 只发送六个方法——`initialize`、`session/prompt`、`session/resume`、
-`session/working-directory/get`、`session/working-directory/set` 与
-`shutdown`——并且对返回内容宽容解析：未知字段不会让响应解析失败。因此这些版本
-之间的上游增量变化预期可以原样透传。
+crate 只发送七个方法——`initialize`、`session/prompt`、`session/resume`、
+`session/wait`、`session/working-directory/get`、
+`session/working-directory/set` 与 `shutdown`——并且对返回内容宽容解析：未知字段
+不会让响应解析失败。因此这些版本之间的上游增量变化预期可以原样透传。
 
 表中之外的版本**未经验证**。握手任务实际运行的版本由
 `.github/workflows/ci.yml` 中的固定值指明。
@@ -231,7 +233,7 @@ harness 主目录遵循**运行时自身的优先级**，从高到低：
   JSON-RPC 2.0 线上协议，并把通知扇出到各订阅。暴露 `LaunchSpec`、
   `ClientTimeouts` 与 `NotificationSubscription`。
 - `DeepSeekHarness` / `Session`（高层）：构建在 `HarnessClient` 之上的
-  Python 对齐 owned-run API。
+  Python 对齐运行、被动会话观察与会话控制能力。
 - `Input` 接受纯文本（`Input::Text`）或原始内容块（`Input::Blocks`），
   镜像 Python 的 `normalize_input`。
 
@@ -302,9 +304,9 @@ pub async fn run(
 
 两段等待——等回执与等 idle——都是**无界**的（Python 对齐）。crate 发出的每个请求都受所配置的超时约束（`session/prompt` 与下文的会话生命周期包装方法受 `Config::request_timeout` 约束；`initialize` 受 `Config::initialize_timeout` 约束），但两段等待本身不受约束。需要为等待设置边界的调用方请用 `tokio::time::timeout` 包住该调用——这只约束本地等待，不约束运行时侧的执行。
 
-### 会话生命周期与工作目录
+### 会话生命周期、观察与工作目录
 
-`run` 之外还有三个 Python 对齐的包装方法：
+这些高层操作与 `run` 并列：
 
 - `DeepSeekHarness::resume_session(session_id)` 恢复一个已持久化的会话，
   并返回绑定到同一 id 的 `Session` 句柄。上游保留已存储的会话身份与目录，
@@ -316,6 +318,12 @@ pub async fn run(
   响应缺少 `cwd` 字符串时报 `Error::SdkProtocol`。
 - `Session::set_working_directory(path)` 以同样的语义修改该目录并返回校验
   后的绝对结果。相对 `path` 相对于会话当前目录解析；会话来源与权限不变。
+- `Session::id()` 返回绑定的会话 id，不会启动任何内容。
+- `DeepSeekHarness::subscribe_session_tree(root)` 与 `Session::subscribe()`
+  为该会话树创建被动的 `NotificationSubscription`，不发送 prompt。在
+  `resume_session` 之前订阅，才能保留恢复期间产生的通知。
+- `Session::wait()` 包装 `session/wait`：等待一个已存在的 SDK 会话树保持
+  idle，并拒绝未知 id。它不会创建会话或启动回合。
 
 ### 会话格式
 
@@ -434,8 +442,9 @@ fork 不会新增树边。树通知经由一条容量上限为 4096、drop-oldes
 通知——此时 `Session::run` 不会永远挂起或返回静默截断的结果，而是
 **快速失败**，报 `Error::SdkProtocol`。预期超大突发量的调用方只能经由
 底层 `HarnessClient::spawn_with_broadcast_capacity` 绕过该上限，而不是用
-`DeepSeekHarness::start`。如需按到达顺序观察每条通知，请给 `Session::run`
-传入逐通知回调（见上文）。
+`DeepSeekHarness::start`。如需在一次回合中按到达顺序观察每条通知，请给
+`Session::run` 传入逐通知回调（见上文）。如需在不发起回合的情况下观察，
+请使用 `Session::subscribe()` 或 `DeepSeekHarness::subscribe_session_tree()`。
 
 ## 接入已运行的 Web harness（可选）
 
@@ -536,9 +545,9 @@ while let Some(frame) = follow.next().await? {
 
 ## 测试
 
-- `cargo test` —— 针对脚本化 fake runtime 的线上协议、生命周期与
-  `Session::run` 语义测试套件（无需真实运行时）。CI 在 Ubuntu、Windows 与
-  macOS 上运行这些构建、clippy 与测试门禁。
+- `cargo test` —— 针对脚本化 fake runtime 的线上协议、生命周期、被动观察与
+  会话等待、`Session::run` 语义测试套件（无需真实运行时）。CI 在 Ubuntu、
+  Windows 与 macOS 上运行这些构建、clippy 与测试门禁。
 - `tests/real_runtime.rs` —— 一个**无密钥握手层**（针对真实 `dsh` 的
   start → `initialize` → close，无需 API key），在可取得可直接执行的 `dsh`
   运行时（Unix 为 `dsh`，Windows 为 `dsh.exe`）时运行；外加一个由

@@ -68,10 +68,11 @@ jobs:
   # The SDK-facing delta since `0.3.0-rc.2` (`3c8592f541`) is zero source diff:
   # `packages/sdk/{protocol,client,server}/src`, `python/sdk`, and
   # `apps/cli/src` are byte-identical to `dsh-v0.3.0-rc.2`. Upstream declares the same eight
-  # request methods while this crate still sends six, and six server-to-client
-  # notifications while this crate still models four. `session/query` and
-  # `session/wait` stay deliberately unwrapped (wire spec §7.7, §8), so the
-  # sent method set and modelled notification set are unchanged. The optional
+  # request methods while this crate sends seven, and six server-to-client
+  # notifications while this crate still models four. `session/query` stays
+  # deliberately unwrapped (wire spec §7.7, §8); `session/wait` is the deliberate
+  # session-observation divergence (§1, §2), so the sent method set now includes
+  # it while the modelled notification set is unchanged. The optional
   # `session/prompt.timeZone` and `session/resume.permissionMode` fields are
   # omitted by the crate; `session.event.event` is still an untyped `Value`
   # (wire spec §3.2), so an added event kind cannot break parsing.
