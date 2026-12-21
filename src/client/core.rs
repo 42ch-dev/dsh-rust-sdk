@@ -698,7 +698,7 @@ impl HarnessClient {
     /// A subscription created after close/runtime death is born-failed:
     /// [`NotificationSubscription::recv`] rejects immediately with
     /// [`Error::TransportClosed`]. The producer is shared with the read loop
-    /// (see [`NotificationsProducer`](super::NotificationsProducer)), so
+    /// (internal `NotificationsProducer`), so
     /// once the EOF path, `close()`, or `HarnessClient::drop` has dropped the
     /// `Sender`, the `Option` is `None` and a fresh subscription gets no
     /// `Receiver`.

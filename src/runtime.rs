@@ -92,8 +92,8 @@ pub struct Config {
     pub model: String,
     /// Optional `reasoningEffort` for `initialize` (Python
     /// `python/sdk/src/deepseek_harness/api.py:24`). Omitted from the wire
-    /// when unset or blank (spec §6.3); the value actually sent is
-    /// [`Config::reasoning_effort_for_wire`].
+    /// when unset or blank (spec §6.3), normalized internally by
+    /// `Config::reasoning_effort_for_wire`.
     pub reasoning_effort: Option<String>,
     /// Optional `maxTokens` for `initialize` (rejected when `0`).
     pub max_tokens: Option<u32>,

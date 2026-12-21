@@ -6,7 +6,6 @@ English | [中文](README.zh.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Version](https://img.shields.io/crates/v/deepseek-harness-sdk)](https://crates.io/crates/deepseek-harness-sdk)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-2f81f7)](#platform-support--msrv)
-[![Tests](https://img.shields.io/badge/tests-238%20passing-brightgreen)](#testing)
 
 See the [CHANGELOG](CHANGELOG.md) for the release history, and the
 [architecture overview](.agents/specs/architecture/overview.md) for the current design and the
@@ -566,13 +565,15 @@ falls behind, that stream is cancelled and its handle returns
 `AttachError::StreamLagged` instead of buffering without bound or blocking the
 heartbeat. `request_timeout` bounds `/connect`, the WebSocket handshake,
 unary calls, and `close` (not opening a follow stream). The launch token is
-exchanged at `/connect` for an API cookie and is never written to disk; only plain loopback `http://` is
-accepted (a TLS listener is not supported by this adapter), proxies are
-bypassed, and the `/connect` redirect is followed only when its Mux
-`Location` stays on the same loopback host and port. The adapter is a separate
-client and does not change the meaning of `DeepSeekHarness`. The upstream
-endpoint, envelope, and heartbeat pins are in the [web Remote attach
-spec](.agents/specs/api/dsh-web-remote-attach.md).
+exchanged at `/connect` for an API cookie and is never written to disk; only
+plain loopback `http://` with no userinfo is accepted (a TLS listener is not
+supported by this adapter), proxies are bypassed, and the `/connect` redirect
+is followed only when its Mux `Location` stays on the same loopback host and
+port. The adapter is a separate client and does not change the meaning of
+`DeepSeekHarness`. The upstream endpoint, envelope, and heartbeat pins are in
+the [web Remote attach spec](.agents/specs/api/dsh-web-remote-attach.md), and
+the architectural rationale is recorded in the
+[web Remote attach ADR](.agents/adr/implemented/architecture/2026-12-21-optional-web-remote-attach.md).
 
 ## Environment variables
 
@@ -669,10 +670,12 @@ Each row names what it was and what replaces it:
   and no credentials present. npm's `.cmd`/`.ps1` shims are skipped by the
   resolver, not launched.
 - `cargo test --features attach` — the local loopback mock HTTP + WebSocket
-  suite (`tests/attach_mock.rs`) covering the token exchange, security checks,
-  `session/list`, `session/follow`, concurrent streams, drop/cancel, Ping/Pong
-  keepalive, and close. CI runs both the default-feature and `--features
-  attach` gates on Ubuntu, Windows, and macOS.
+  suite (`tests/attach_mock.rs`) covering the token exchange, security checks
+  (including base-URL userinfo and cross-origin rejection), `session/list`,
+  `session/follow`, concurrent streams, bounded lag cancellation, drop/cancel,
+  pending-`next` wakeups, Ping/Pong keepalive, and close. CI runs both the
+  default-feature and `--features attach` gates on Ubuntu, Windows, and macOS,
+  plus ADR/specs corpus linting.
 - `tests/web_attach.rs` — an environment-gated live check for the optional
   `attach` feature (`DSH_WEB_ATTACH_URL` and `DSH_WEB_ATTACH_TOKEN`, plus the
   optional `DSH_WEB_ATTACH_SESSION_ID`); it lists the running web sessions and
@@ -690,8 +693,8 @@ tracks the stable toolchain).
 
 ## Known limitations
 
-- **Pre-release software** — the crate ships pre-release versions while the
-  runtime protocol settles; the API may change before `0.1.0`. The
+- **Pre-release software** — the crate ships pre-release `0.x` versions while
+  the runtime protocol settles; the API may change before `1.0`. The
   real-runtime tests are environment-gated (see [Testing](#testing)); the
   fake-runtime suites carry protocol correctness.
 - **No mid-turn cancel** — there is no session-close / cancel RPC on the

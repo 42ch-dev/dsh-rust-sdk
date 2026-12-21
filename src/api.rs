@@ -12,9 +12,9 @@
 //!
 //! [`RunResult`] mirrors the **Python** SDK's five fields exactly
 //! (`session_id`, `final_response`, `finish_reason`, `events`,
-//! `notifications`; upstream `python/sdk/src/deepseek_harness/api.py:40-46`);
-//! the TypeScript SDK's `RunResult` lacks `finish_reason`, and Rust
-//! intentionally does not claim TypeScript surface parity.
+//! `notifications`; upstream `python/sdk/src/deepseek_harness/api.py:44-53`);
+//! TypeScript's `RunResult` carries the same fields in camelCase, and Rust
+//! intentionally follows Python's snake_case alignment baseline.
 //!
 //! The runtime binary is bring-your-own (Plan A): [`DeepSeekHarness::start`]
 //! resolves it from `Config::dsh_bin` or the `DSH_RUNTIME_BIN` environment
@@ -610,11 +610,10 @@ pub enum Input {
 }
 
 /// The result of one [`Session::run`], field-for-field the **Python** SDK's
-/// `RunResult` (upstream `python/sdk/src/deepseek_harness/api.py:40-46`):
+/// `RunResult` (upstream `python/sdk/src/deepseek_harness/api.py:44-53`):
 /// exactly the five Python fields of spec §6.2 — the v0.1 session-root
-/// path field is dropped, with no replacement (spec §5). The TypeScript
-/// SDK's `RunResult` lacks `finish_reason`; Rust intentionally follows
-/// Python.
+/// path field is dropped, with no replacement (spec §5). Rust intentionally
+/// follows Python's snake_case alignment baseline.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunResult {
     /// The SDK session id this turn ran on.

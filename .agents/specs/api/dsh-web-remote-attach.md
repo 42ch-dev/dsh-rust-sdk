@@ -1,12 +1,12 @@
 # Specs: DSH web Remote attach contract
 
 **Status:** Current (2026-12-21)
-**Upstream basis:** `deepseek-harness` @ `22a53e17f6b4c38096bfa655da76c46f2f9887b3` (`dsh-v0.3.0-rc.4`, 2026-12-21). Every upstream contract statement below cites `path:line` at that tag; the cited files were byte-compared against the published `@deepseek-ai/dsh@0.3.0-rc.4` package sources.
+**Upstream basis:** `deepseek-harness` @ `22a53e17f6b4c38096bfa655da76c46f2f9887b3` (`dsh-v0.3.0-rc.4`, 2026-12-21). Every upstream contract statement below cites `path:line` at that tag; the cited files were byte-compared against the published `@deepseek-ai/dsh` package sources for that tag.
 **Normative language:** `MUST` / `MUST NOT` are contract; `SHOULD` is strong guidance that a deviation must justify.
 
 ## Scope
 
-The upstream **web** Remote API surface consumed by this crate's optional `attach` feature (`src/attach.rs`, off by default), and the obligations that follow for `AttachClient`. This is a different surface from the owned SDK runtime's stdio JSON-RPC protocol, which is owned by [`dsh-sdk-wire-parity-surface.md`](dsh-sdk-wire-parity-surface.md); the crate map is in [`../architecture/overview.md`](../architecture/overview.md).
+The upstream **web** Remote API surface consumed by this crate's optional `attach` feature (`src/attach.rs`, off by default), and the obligations that follow for `AttachClient` (governed by [ADR: optional web Remote attach](../../adr/implemented/architecture/2026-12-21-optional-web-remote-attach.md)). This is a different surface from the owned SDK runtime's stdio JSON-RPC protocol, which is owned by [`dsh-sdk-wire-parity-surface.md`](dsh-sdk-wire-parity-surface.md); the crate map is in [`../architecture/overview.md`](../architecture/overview.md).
 
 ## Current state
 
@@ -72,7 +72,7 @@ Only plain loopback `http://` origins are supported by this adapter (HTTPS/WSS l
 
 - Adapter: `src/attach.rs` (behind `#[cfg(feature = "attach")]`, re-exported from `src/lib.rs`).
 - Tests: `tests/attach_mock.rs` (local mock suite), `tests/web_attach.rs` (environment-gated live check).
-- Architecture: [`../architecture/overview.md`](../architecture/overview.md) § Attach adapter.
+- Architecture & decision: [`../architecture/overview.md`](../architecture/overview.md) § Attach adapter, [ADR: optional web Remote attach](../../adr/implemented/architecture/2026-12-21-optional-web-remote-attach.md).
 
 ## Change obligations
 
