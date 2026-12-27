@@ -70,6 +70,7 @@ and a reading of the **upstream SDK-facing surface** at the release tag.
 
 | Runtime (`@deepseek-ai/dsh`) | Status | Verified by |
 |---|---|---|
+| `0.4.0-rc.1` | verified | CI keyless handshake; wire and launch contract re-verified at `dsh-v0.4.0-rc.1` |
 | `0.3.0-rc.3` | verified | CI keyless handshake; wire and launch contract re-verified at `dsh-v0.3.0-rc.3` |
 | `0.3.0-rc.2` | verified | CI keyless handshake; wire and launch contract re-verified at `dsh-v0.3.0-rc.2` |
 | `0.3.0-rc.1` | verified | CI keyless handshake; wire and launch contract re-verified at `dsh-v0.3.0-rc.1` |
