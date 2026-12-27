@@ -209,7 +209,7 @@ pub struct SessionResumeParams {
 
 /// Parameters for `session/wait`.
 ///
-/// Upstream `packages/sdk/protocol/src/types.ts` at `dsh-v0.3.0-rc.3`:
+/// Upstream `packages/sdk/protocol/src/types.ts` at `dsh-v0.4.0-rc.1`:
 /// `SessionWaitParams { sessionId }`. The runtime rejects an id it does not
 /// own instead of creating a session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
